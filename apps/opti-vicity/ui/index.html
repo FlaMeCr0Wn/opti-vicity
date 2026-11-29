@@ -57,6 +57,9 @@
   .brand svg{width:25px;height:20px;filter:drop-shadow(0 2px 8px rgba(40,0,60,.35))}
   .brand b{font-weight:700;font-size:13px;letter-spacing:.02em;text-shadow:0 2px 10px rgba(40,0,60,.35)}
   .ver{position:absolute;left:30px;bottom:14px;font-size:11px;color:rgba(255,255,255,.55);z-index:5}
+  /* The launcher's designer, as a watermark above the version. */
+  .credit-mark{position:absolute;left:30px;bottom:31px;font-size:10px;letter-spacing:.08em;color:rgba(255,255,255,.32);z-index:5;pointer-events:none;user-select:none}
+  .credit-mark b{font-weight:600;color:rgba(255,255,255,.42)}
   .tools{position:absolute;right:20px;top:18px;z-index:5;display:flex;gap:2px;align-items:center;animation:fadeDown .8s var(--ease) both .2s}
   .tools button{position:relative;width:36px;height:36px;border-radius:50%;border:0;background:transparent;color:#fff;cursor:pointer;
     display:grid;place-items:center;transition:background .25s,transform .35s var(--spring)}
@@ -325,6 +328,7 @@
     <b>OPTI VICITY</b>
   </div>
   <span class="ver" id="ver"></span>
+  <span class="credit-mark" aria-label="Design do launcher: souzadesigner">design <b>souzadesigner</b></span>
 
   <nav class="tools" aria-label="Ferramentas">
     <button id="ctlBtn" aria-label="Controles" onclick="toggleControls()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 6.5h10a4.5 4.5 0 0 1 4.4 3.6l1 5.4a2.7 2.7 0 0 1-4.6 2.4L15.6 16H8.4l-2.2 1.9a2.7 2.7 0 0 1-4.6-2.4l1-5.4A4.5 4.5 0 0 1 7 6.5z"/><path d="M7.5 9.6v3.4M5.8 11.3h3.4"/><circle cx="15.6" cy="10.4" r=".6" fill="currentColor"/><circle cx="17.6" cy="12.4" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Controls">Controles</span></button>
@@ -419,6 +423,8 @@
             <option value="2">DLSS 2x (RTX 40/50)</option><option value="3">DLSS 3x (RTX 50)</option><option value="4">DLSS 4x (RTX 50)</option><option value="5">DLSS 5x (RTX 50)</option><option value="6">DLSS 6x (RTX 50)</option></select></div>
         <div class="row"><div class="t"><b data-en="Performance panel (F10)">Painel de desempenho (F10)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
           <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
+        <div class="row"><div class="t"><b data-en="Fast map loading (experimental)">Carregamento rápido do mapa (experimental)</b><span data-en="Fewer stalls when new areas load. If the picture stays black, turn it off">Menos travamentos ao carregar áreas novas. Se a imagem ficar preta, desligue</span></div>
+          <button class="sw" data-set="lazy_gpu_view" aria-label="Carregamento rápido"></button></div>
       </div>
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="Preparing before playing avoids the long stalls the first time you reach each area. The first time on a PC it is done in full, once.">Preparar antes de jogar evita os travamentos longos na primeira vez em cada área. Na primeira vez num PC, é feito por completo, uma vez só.</p>
         <div class="row"><div class="t"><b data-en="Status">Estado</b><span id="shStatus"></span></div><button class="btn sm" id="shBtn" onclick="prepBtn()"></button></div>
@@ -878,7 +884,7 @@ function demo(cmd){
   if (cmd === 'play' || cmd === 'prepare') return demoRun();
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
-    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd'},
+    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', lazy_gpu_view:true},
     dlss:false, shaders:{known:83612, left:80500}, counting:false, firstSession:false, firstRun:/first/.test(location.hash), preload:{bytes:1.6*1073741824, own:true}, noask:false, nvidia:true, dxcache: 9.2*1073741824,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
   onMessage({t:'ram', total:32*1073741824, avail:21*1073741824, wanted:20*1073741824, warn:false, top:[]});

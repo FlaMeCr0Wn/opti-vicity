@@ -55,7 +55,32 @@ pub(crate) fn on() -> bool {
 /// Whether it is asked for.
 pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("VICTORY_THIN").is_some_and(|v| v == "1");
+        if asked && let Some(why) = host_work_in_lists() {
+            tracing::warn!("VICTORY_THIN=1 left off: {why} records into the title's lists, which a thin list has no host list for");
+            return false;
+        }
+        asked
+    })
+}
+
+/// What records host work at a place of a title list (`crate::external`,
+/// `crate::list::external`), which needs the list's host list: the PC
+/// FidelityFX upscaler (`VICTORY_FIDELITYFX_DIR`, the title's upscaler
+/// swapped for AMD's PC one) and DLSS through Streamline. With thin lists
+/// that work found no list and did not run: the title's picture never
+/// reached the screen (black, the sound going on; RX 9060 XT with AMD FSR
+/// 3.1, the WIP 6245fcd).
+fn host_work_in_lists() -> Option<&'static str> {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    if std::env::var_os("VICTORY_DLSS").is_some_and(|v| v == "1") || set("VICTORY_STREAMLINE_DIR") {
+        Some("DLSS (Streamline)")
+    } else if set("VICTORY_FIDELITYFX_DIR") {
+        Some("the PC FidelityFX upscaler")
+    } else {
+        None
+    }
 }
 
 /// What a title list keeps: the recording being written and the words of it
