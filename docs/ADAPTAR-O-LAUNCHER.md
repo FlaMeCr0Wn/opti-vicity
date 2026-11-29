@@ -33,17 +33,20 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   `%LOCALAPPDATA%\opti-vicity`); sem arquivo, um gradiente de entardecer. Limite ~1,4 MB.
 - **Topo**: marca `V/` + "OPTI VICITY" à esquerda; ícones redondos e transparentes à direita
   (controles, save, logs, **engrenagem** = configurações). Bolinha amarela pulsando = algo pede atenção.
-- **Janela sem barra de título** (`WM_NCCALCSIZE` em `web.rs`): depois da engrenagem, um traço fino e
-  minimizar / tela cheia / fechar no mesmo estilo (o fechar esquenta para o rosa do logo). O fundo
-  vazio arrasta a janela, duplo clique enche a tela, faixas invisíveis nas bordas redimensionam
-  (mensagens `win|min`, `win|max`, `win|close`, `win|drag`, `win|<HT 10-17>`). **Cuidado com nomes de
-  classe curtos**: `.x`, `.sw` etc. já existem; duas colisões assim já quebraram o seletor S/X e as bordas.
+- **Janela sem barra de título, cantos arredondados, tamanho fixo** (`web.rs`: `WM_NCCALCSIZE`,
+  `DWMWA_WINDOW_CORNER_PREFERENCE`, estilo `FIXED` sem moldura de redimensionar nem maximizar): depois
+  da engrenagem, um traço fino e minimizar / fechar no mesmo estilo (o fechar esquenta para o rosa do
+  logo). O fundo vazio arrasta a janela (`win|drag`). **Cuidado com nomes de classe curtos**: `.x`,
+  `.sw` etc. já existem; duas colisões assim já quebraram o seletor S/X e as bordas.
+- **Canto inferior direito**: HUD do PC sem caixa (placa, CPU, RAM) com um anel fino do uso de RAM
+  ("38% RAM"); com pouca RAM fica âmbar e o que fechar vai só no tooltip.
 - **Centro**: a arte do título (`title.png/.webp/.jpg` ao lado do `.exe`, até 400 KB), entrando com
   um "rise" e flutuando; sem arquivo, o logo SVG do opti vicity.
 - **Embaixo**: **uma pílula branca "Jogar"** (Poppins 600, texto escuro). Ao preparar, **o próprio
-  botão se transforma na pílula de carregamento**: estica, "Jogar" sobe e some, entra a barra. A parte
-  feita enche com o gradiente rosa→roxo (`--grad`) e as letras ficam brancas (duas camadas do mesmo
-  texto, a de cima recortada no progresso). Nada de encher a tela de cartões.
+  botão se transforma na pílula de carregamento** (as proporções do launcher antigo: 116×34 → 300×24
+  numa janela de 800×450) e **o progresso é o contorno da pílula sendo desenhado** do meio do topo, no
+  sentido horário, em rosa → laranja com brilho (`pillPath()` mede a pílula ao fração de pixel; sem
+  total, um traço de luz corre em volta). Fase à esquerda, % à direita.
 - Uma linha de texto discreta sob a pílula (estado, aviso de primeira vez). Na primeira vez, quatro
   barrinhas mostram a etapa (traduzir → compilar → carregar arquivos → abrir).
 - **Configurações**: cartão escuro (`--card #2a2833`), cantos 26 px, marca à esquerda, título

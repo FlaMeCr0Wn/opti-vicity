@@ -71,15 +71,6 @@
   .tools .wb{width:34px;height:34px;align-self:center}
   .tools .wb svg{width:14px;height:14px;filter:drop-shadow(0 1px 4px rgba(40,0,60,.45))}
   .tools .wb.close:hover{background:linear-gradient(135deg,#f0469f,#ff6f8a);box-shadow:0 4px 16px rgba(240,70,159,.45)}
-  .tools .wb .rs{display:none}
-  .win.max .tools .wb .mx{display:none} .win.max .tools .wb .rs{display:block}
-  /* The edges move the window's sides (resize); invisible strips. */
-  .edge{position:absolute;z-index:40}
-  .edge-top{top:0;left:8px;right:8px;height:5px;cursor:ns-resize} .edge-bottom{bottom:0;left:8px;right:8px;height:5px;cursor:ns-resize}
-  .edge-left{left:0;top:8px;bottom:8px;width:5px;cursor:ew-resize} .edge-right{right:0;top:8px;bottom:8px;width:5px;cursor:ew-resize}
-  .edge-tl{left:0;top:0;width:8px;height:8px;cursor:nwse-resize} .edge-tr{right:0;top:0;width:8px;height:8px;cursor:nesw-resize}
-  .edge-bl{left:0;bottom:0;width:8px;height:8px;cursor:nesw-resize} .edge-br{right:0;bottom:0;width:8px;height:8px;cursor:nwse-resize}
-  .win.max .edge{display:none}
   .tip{position:absolute;top:48px;right:0;white-space:nowrap;background:rgba(30,26,40,.92);padding:5px 10px;border-radius:8px;font-size:12px;
     opacity:0;transform:translateY(-4px);pointer-events:none;transition:.2s var(--ease)}
   .tools button:hover .tip{opacity:1;transform:none}
@@ -149,9 +140,9 @@
   .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none}
   .play.loading .prog{opacity:1}
   .play.loading{overflow:visible}
-  .prog svg{position:absolute;inset:-3px;width:calc(100% + 6px);height:calc(100% + 6px);overflow:visible}
+  .prog svg{position:absolute;left:-3px;top:-3px;overflow:visible}
   .prog .tr{fill:none;stroke:rgba(255,255,255,.0);stroke-width:3}
-  .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
+  .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3.4;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
     transition:stroke-dashoffset .7s var(--ease);filter:drop-shadow(0 0 4px rgba(240,70,159,.85)) drop-shadow(0 0 10px rgba(255,140,90,.45))}
   .prog.indet .fg{stroke-dasharray:16 84;stroke-dashoffset:0;transition:none;animation:orbit 1.6s linear infinite}
   @keyframes orbit{to{stroke-dashoffset:-100}}
@@ -332,11 +323,8 @@
     <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
     <span class="vsep"></span>
     <button class="wb" aria-label="Minimizar" onclick="send('win|min')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 7h9"/></svg><span class="tip" data-en="Minimize">Minimizar</span></button>
-    <button class="wb" aria-label="Tela cheia" onclick="send('win|max')"><svg class="mx" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="9" height="9" rx="2.2"/></svg><svg class="rs" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.2" y="4.6" width="7.2" height="7.2" rx="1.8"/><path d="M4.8 2.6h4.6a2 2 0 0 1 2 2v4.6"/></svg><span class="tip" id="maxTip" data-en="Full screen">Tela cheia</span></button>
     <button class="wb close" aria-label="Fechar" onclick="send('win|close')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg><span class="tip" data-en="Close">Fechar</span></button>
   </nav>
-  <div class="edge edge-top" data-ht="12"></div><div class="edge edge-bottom" data-ht="15"></div><div class="edge edge-left" data-ht="10"></div><div class="edge edge-right" data-ht="11"></div>
-  <div class="edge edge-tl" data-ht="13"></div><div class="edge edge-tr" data-ht="14"></div><div class="edge edge-bl" data-ht="16"></div><div class="edge edge-br" data-ht="17"></div>
 
   <div class="hero">
     <!-- The title picture (title.* beside the launcher), else the logo
@@ -669,9 +657,15 @@ function renderMeter(){
 // The pill's outline as a path (from the top middle, clockwise), drawn for
 // its size of the moment (it grows into the pill, and the window resizes).
 function pillPath(){
-  const b = $('playBtn'), w = b.offsetWidth + 6, h = b.offsetHeight + 6, m = 4.5, R = h / 2 - m;
+  // Measured to the fraction of a pixel (the pill is 36.23 px high, say):
+  // the stroke lies on the pill's edge itself, a hair past it, so no white
+  // shows outside it.
+  const r = $('playBtn').getBoundingClientRect(), pad = 3, sw = 3.4;
+  const w = r.width + 2 * pad, h = r.height + 2 * pad, m = pad + sw / 2 - .3, R = h / 2 - m;
+  const svg = $('mTrack').querySelector('svg');
+  svg.style.width = w + 'px'; svg.style.height = h + 'px';
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   $('pillPath').setAttribute('d', `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`);
-  $('mTrack').querySelector('svg').setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
 // (Whenever the button's size changes: growing into the pill, the window.)
 new ResizeObserver(pillPath).observe($('playBtn'));
@@ -805,29 +799,18 @@ addEventListener('keydown', e => {
   if (e.key === 'F5' || (e.ctrlKey && 'rpf'.includes(e.key.toLowerCase()))) e.preventDefault();
 });
 addEventListener('contextmenu', e => e.preventDefault());
-// The window has no title bar: a press on the page's empty parts moves it, a
-// double click there fills the screen (or restores), and the edges resize it.
-const INTERACTIVE = 'button,a,input,select,textarea,label,.card,.dlg,.side,.opt,.sact,.mnote,.status,.edge';
-document.querySelectorAll('.edge').forEach(el => el.addEventListener('mousedown', e => {
-  if (e.button === 0) { e.preventDefault(); send('win|' + el.dataset.ht); }
-}));
+// The window has no title bar and one fixed size: a press on the page's
+// empty parts moves it.
+const INTERACTIVE = 'button,a,input,select,textarea,label,.card,.dlg,.side,.opt,.sact,.mnote,.status';
 addEventListener('mousedown', e => {
-  if (e.button !== 0 || e.detail > 1 || e.target.closest(INTERACTIVE)) return;
+  if (e.button !== 0 || e.target.closest(INTERACTIVE)) return;
   if (document.querySelector('.scrim.on,.modal.on')) return;
   send('win|drag');
-});
-addEventListener('dblclick', e => {
-  if (e.target.closest(INTERACTIVE) || document.querySelector('.scrim.on,.modal.on')) return;
-  send('win|max');
 });
 
 function onMessage(m){
   if (m.t === 'state') { S = m; render(); }
   else if (m.t === 'ram') { R = m; renderRam(); }
-  else if (m.t === 'win') {
-    $('win').classList.toggle('max', !!m.max);
-    $('maxTip').textContent = m.max ? L('Restaurar','Restore') : L('Tela cheia','Full screen');
-  }
   else if (m.t === 'phase') { W = {text: m.text, indet: true}; stepFrom(m.text); renderMeter(); renderFirst(); }
   else if (m.t === 'progress') {
     // The count goes inside the bar; a run of every shader also says the

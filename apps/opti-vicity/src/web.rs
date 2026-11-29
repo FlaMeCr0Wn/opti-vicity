@@ -42,8 +42,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, ShowWindow,
     TranslateMessage, WM_APP, WM_DESTROY, WM_GETMINMAXINFO, WM_SIZE, WNDCLASSEXW,
     WS_OVERLAPPEDWINDOW, IsZoomed, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
-    SW_MAXIMIZE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
-    WM_NCCALCSIZE, WM_NCLBUTTONDOWN, HTCAPTION,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
+    WM_NCCALCSIZE, WM_NCLBUTTONDOWN, HTCAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 use crate::saves::Saves;
@@ -51,6 +51,8 @@ use crate::settings::{self, Config, t};
 use crate::work::{self, Event, Plan};
 
 const PAGE: &str = include_str!("../ui/index.html");
+/// The window's style: one fixed size (no resizing frame, no maximize box).
+const FIXED: u32 = WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
 /// The official logo (the brand folder holds the icon too).
 const LOGO: &str = include_str!("../../../docs/brand/opti-vicity-logo.svg");
 
@@ -210,8 +212,9 @@ pub fn main() -> bool {
         };
         RegisterClassExW(&wc);
         // No title bar: the page is the whole window (WM_NCCALCSIZE), so the
-        // window is the page's size. (The frame style stays: Windows keeps
-        // the shadow, the rounded corners, snapping and the animations.)
+        // window is the page's size, and it keeps that one size: no
+        // resizing edge, no maximize (`FIXED`). (A caption style stays, for
+        // Windows' shadow, rounded corners and minimize animation.)
         let (w, h) = (s(WIDTH), s(HEIGHT));
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
         let title = wide("opti vicity");
@@ -219,7 +222,7 @@ pub fn main() -> bool {
             0,
             class.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            FIXED,
             x.max(0),
             y.max(0),
             w,
@@ -864,7 +867,7 @@ fn on_page(text: &str) {
             None => {}
         },
         // The window's buttons are on the page (it has no title bar), and the
-        // page moves and resizes it: a press on its empty parts, or on an edge.
+        // page moves it: a press on its empty parts. (One fixed size.)
         "win" => {
             let hwnd = window();
             // SAFETY: our window, on its thread.
@@ -873,25 +876,14 @@ fn on_page(text: &str) {
                     "min" => {
                         ShowWindow(hwnd, SW_MINIMIZE);
                     }
-                    "max" => {
-                        ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
-                    }
                     "close" => {
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
-                    "drag" if IsZoomed(hwnd) == 0 => {
+                    "drag" => {
                         ReleaseCapture();
                         SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
                     }
-                    // An edge: the hit-test code (HTLEFT 10 .. HTBOTTOMRIGHT 17).
-                    edge => {
-                        if let Ok(code @ 10..=17) = edge.parse::<usize>()
-                            && IsZoomed(hwnd) == 0
-                        {
-                            ReleaseCapture();
-                            SendMessageW(hwnd, WM_NCLBUTTONDOWN, code, 0);
-                        }
-                    }
+                    _ => {}
                 }
             }
         }
@@ -1387,10 +1379,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         }
         WM_SIZE => {
             fit();
-            // The page's maximize button shows restore while maximized.
-            // SAFETY: our window.
-            let max = unsafe { IsZoomed(hwnd) } != 0;
-            send(&format!(r#"{{"t":"win","max":{max}}}"#));
             0
         }
         WM_GETMINMAXINFO => {
