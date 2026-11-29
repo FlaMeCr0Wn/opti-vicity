@@ -18,7 +18,14 @@ fn main() {
         );
         return;
     };
-    std::fs::write(out.join("opti.ico"), icon(&[16, 24, 32, 48, 64, 256])).expect("icon");
+    // The app's icon: `assets/icon.ico` when there is one (the opti vicity
+    // mark, white on clear), else the emblem drawn here.
+    let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icon.ico");
+    println!("cargo:rerun-if-changed={}", own.display());
+    match std::fs::read(&own) {
+        Ok(bytes) => std::fs::write(out.join("opti.ico"), bytes).expect("icon"),
+        Err(_) => std::fs::write(out.join("opti.ico"), icon(&[16, 24, 32, 48, 64, 256])).expect("icon"),
+    }
     std::fs::write(out.join("opti.manifest"), MANIFEST).expect("manifest");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
     let nums: Vec<u32> = version

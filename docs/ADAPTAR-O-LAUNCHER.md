@@ -73,6 +73,13 @@ navegador. Fora do launcher ela entra num **modo demo** com um PC inventado. Ata
 Toda mensagem nova do Rust para a página passa por `send()` em `web.rs`; o JS trata em `onMessage()`.
 Campos novos de estado entram em `send_state()` (Rust) e em `render()` (JS), e também no `demo()`.
 
+- **Ícone do app** (barra de tarefas, Explorer, atalhos): `apps/opti-vicity/assets/icon.ico`, a marca
+  "V/" do opti vicity em branco sobre transparente, em 16–256 px. O `build.rs` usa esse arquivo quando
+  ele existe; sem ele, desenha o emblema antigo. Para trocar, gere outro `.ico` com esses tamanhos
+  (ex.: Pillow, `img.save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])`).
+  O Explorer guarda ícones em cache: um exe recompilado no mesmo lugar pode mostrar o ícone velho até
+  o cache se atualizar.
+
 ## 3. O preload (o que faz o jogo não travar)
 
 Tudo em `src/preload.rs`, chamado de `work.rs`:
