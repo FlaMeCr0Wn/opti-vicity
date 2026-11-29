@@ -58,8 +58,14 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(settings::logs_dir());
         let mut recorded_none = false;
-        if plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
-            match prepare(&plan, &post) {
+        // The first run for this engine is always the full preparation
+        // (`crate::preload`), from the release's seed book if the cache has none.
+        let first = !crate::preload::first_run_done(&plan.engine, &plan.cache);
+        if first {
+            crate::preload::seed_book(&plan.cache);
+        }
+        if first || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
+            match prepare(&plan, first, &post) {
                 Ok(none) => recorded_none = none,
                 Err(why) => {
                     post(Event::Failed(why));
@@ -69,6 +75,11 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         }
         post(Event::Prepared { recorded_none });
         if plan.run {
+            crate::preload::warm_files(&plan.game, &post);
+            if STOPPED.load(Ordering::Relaxed) {
+                post(Event::Failed(STOPPED_TEXT.into()));
+                return;
+            }
             run(&plan, &post);
         }
     });
@@ -95,7 +106,7 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
 
 /// Shaders translated, then the pipelines the game was seen using compiled.
 /// Ok(true): there were no pipelines written down yet (a first session).
-fn prepare(plan: &Plan, post: &impl Fn(Event)) -> Result<bool, String> {
+fn prepare(plan: &Plan, first: bool, post: &impl Fn(Event)) -> Result<bool, String> {
     let _ = std::fs::create_dir_all(&plan.cache);
     let log_path = settings::logs_dir().join("prepare.log");
     let log =
@@ -122,7 +133,8 @@ fn prepare(plan: &Plan, post: &impl Fn(Event)) -> Result<bool, String> {
         // Neptune's "Warm shaders" does (~84k, 20-60 min once, into the
         // driver's cache; `warm-done.txt` lets a stopped one go on). Those
         // never drawn yet are what made the 0.5-2 s waits on first visits.
-        let full = plan.force_prepare && !plan.run;
+        // The first run always (`crate::preload`).
+        let full = first || plan.force_prepare && !plan.run;
         // (Half the logical cores: Neptune measured 16 processes running the
         // driver out of memory.)
         let jobs = std::thread::available_parallelism()
@@ -135,7 +147,12 @@ fn prepare(plan: &Plan, post: &impl Fn(Event)) -> Result<bool, String> {
             vec!["--used".as_ref()]
         };
         post(Event::Phase(
-            if full {
+            if first {
+                t(
+                    "Preparando todos os shaders",
+                    "Preparing every shader",
+                )
+            } else if full {
                 // Short, above Play; the page adds the disk it takes and puts
                 // the count inside the bar. (If stopped, it goes on where it
                 // stopped: `warm-done.txt`.)
@@ -167,6 +184,11 @@ fn prepare(plan: &Plan, post: &impl Fn(Event)) -> Result<bool, String> {
             settings::stamp_file(&plan.cache),
             settings::engine_stamp(&plan.engine),
         );
+        // A full preparation of a real book: the first run is done. (With
+        // no book yet, the next start does it, after the first session wrote one.)
+        if first || plan.force_prepare && !plan.run {
+            crate::preload::mark_first_run(&plan.engine, &plan.cache);
+        }
     }
     Ok(recorded_none)
 }
@@ -216,6 +238,11 @@ static STEP_PID: AtomicU32 = AtomicU32::new(0);
 /// this one was (`warm-done.txt`).
 static STOPPED: AtomicBool = AtomicBool::new(false);
 const STOPPED_TEXT: &str = "stopped";
+
+/// Whether Stop was pressed during this work.
+pub fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
 
 /// Whether a failure is the person's own Stop.
 pub fn is_stop(why: &str) -> bool {
@@ -293,6 +320,12 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
         |d| d.join("game.log"),
     );
     let mut cmd = engine(plan);
+    // The reads of this session, for the next start's preload
+    // (`crate::preload::learn`), while there is no plan yet.
+    let trace = crate::preload::wants_trace(&plan.game).then(crate::preload::trace_file);
+    if let Some(trace) = &trace {
+        cmd.env("VICTORY_DSTORAGE_LOG", trace);
+    }
     cmd.arg("run")
         .arg(plan.game.join(settings::TITLE_EXE))
         .arg("--execute");
@@ -326,6 +359,9 @@ fn run(plan: &Plan, post: &impl Fn(Event)) {
         std::thread::spawn(move || crate::diag::sample(&dir, pid))
     });
     let code = child.wait().ok().and_then(|s| s.code());
+    if let Some(trace) = &trace {
+        crate::preload::learn(&plan.game, trace);
+    }
     if let (Some(dir), Some(sampler)) = (&session, sampler)
         && let Ok(seen) = sampler.join()
     {

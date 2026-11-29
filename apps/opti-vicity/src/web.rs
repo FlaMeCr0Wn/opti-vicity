@@ -330,10 +330,29 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
         controller.SetIsVisible(true)?;
         VIEW.with(|v| *v.borrow_mut() = Some((controller, view.clone())));
         fit();
-        let page = PAGE.replace("{{BG}}", &background()).replace("{{LOGO}}", LOGO);
+        let page = PAGE.replace("{{BG}}", &background()).replace("{{TITLE}}", &title());
         view.NavigateToString(&HSTRING::from(page))?;
     }
     Ok(())
+}
+
+/// The picture in the middle of the page: the person's own title picture
+/// (`title.png`/`.webp`/`.jpg` beside the launcher or in
+/// %LOCALAPPDATA%\opti-vicity; no picture ships with opti-vicity), else the
+/// opti vicity logo.
+fn title() -> String {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    for dir in beside.into_iter().chain([settings::local_dir()]) {
+        for (name, mime) in [("title.png", "image/png"), ("title.webp", "image/webp"), ("title.jpg", "image/jpeg")] {
+            // (With the background, under NavigateToString's 2 MB.)
+            if let Ok(bytes) = std::fs::read(dir.join(name))
+                && bytes.len() < 400_000
+            {
+                return format!(r#"<img class="art" alt="" src="data:{mime};base64,{}">"#, base64(&bytes));
+            }
+        }
+    }
+    LOGO.to_owned()
 }
 
 /// The picture behind the page, as a CSS layer ("url(...) ... ,"), or nothing.
@@ -462,6 +481,16 @@ fn send_state() {
             Busy::Running => "running",
         };
         let first = !cache.join(r"pipelines\known-pipelines.bin").is_file();
+        // The full first preparation still to do (`crate::preload`), and the
+        // files the next start reads ahead.
+        let first_run = st.engine.as_deref().is_some_and(|e| !crate::preload::first_run_done(e, &cache));
+        let preload = st
+            .cfg
+            .game
+            .as_deref()
+            .and_then(settings::game_folder)
+            .and_then(|g| crate::preload::plan_info(&g))
+            .map_or("null".into(), |(bytes, own)| format!(r#"{{"bytes":{bytes},"own":{own}}}"#));
         let shaders = match st.shaders {
             Some((left, known)) => format!(r#"{{"left":{left},"known":{known}}}"#),
             None => "null".into(),
@@ -471,7 +500,7 @@ fn send_state() {
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
                 r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{}}},"#,
-                r#""dlss":{},"shaders":{},"counting":{},"firstSession":{},"noask":{},"nvidia":{},"dxcache":{},"#,
+                r#""dlss":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
             if settings::portuguese() { "pt" } else { "en" },
@@ -493,6 +522,8 @@ fn send_state() {
             shaders,
             st.counting,
             first,
+            first_run,
+            preload,
             no_ask(st),
             st.nvidia,
             st.dxcache.map_or("null".into(), |b| b.to_string()),

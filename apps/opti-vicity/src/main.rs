@@ -15,6 +15,8 @@ mod crash;
 #[cfg(windows)]
 mod diag;
 #[cfg(windows)]
+mod preload;
+#[cfg(windows)]
 mod ram;
 #[cfg(windows)]
 mod saves;
