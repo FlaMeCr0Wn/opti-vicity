@@ -150,8 +150,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
-/// The icon: a rounded square in a blue-to-violet gradient with a white
-/// "play" triangle, at each size (4x4 supersampled), as 32-bit BMP entries.
+/// The icon: the brand emblem (`docs/brand/opti-vicity-icon.svg`, drawn in
+/// `render`), at each size, as 32-bit BMP entries.
 fn icon(sizes: &[u32]) -> Vec<u8> {
     let images: Vec<Vec<u8>> = sizes.iter().map(|&s| bmp_entry(s, &render(s))).collect();
     let mut out = Vec::new();
@@ -173,58 +173,201 @@ fn icon(sizes: &[u32]) -> Vec<u8> {
     out
 }
 
-/// RGBA, top row first.
+type P = (f32, f32);
+type Rgb = [f32; 3];
+
+/// A cubic Bézier as `n` + 1 points.
+fn cubic(p0: P, p1: P, p2: P, p3: P, n: usize) -> Vec<P> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            (a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0, a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1)
+        })
+        .collect()
+}
+
+/// The frond of `docs/brand/opti-vicity-icon.svg`: its rib, then the
+/// leaflets' points back to the stem.
+fn frond() -> Vec<P> {
+    const LEAFLETS: [P; 31] = [
+        (57.0, 3.0), (59.0, 10.0), (54.0, 1.5), (53.0, 10.0), (51.0, 0.0), (48.0, 9.0), (46.0, -1.5),
+        (43.0, 8.0), (41.0, -3.0), (38.0, 7.0), (37.0, -4.5), (33.0, 6.0), (33.0, -5.5), (29.0, 6.0),
+        (29.0, -6.2), (25.0, 5.5), (25.0, -6.4), (21.0, 5.0), (21.0, -6.0), (17.0, 4.0), (17.0, -5.5),
+        (13.0, 3.5), (13.0, -4.8), (9.0, 3.0), (9.0, -3.8), (5.0, 2.5), (5.0, -2.5), (2.0, 2.0),
+        (1.0, 1.0), (0.5, 0.5), (0.0, 0.0),
+    ];
+    let mut points = cubic((0.0, 0.0), (16.0, -9.0), (38.0, -11.0), (62.0, 6.0), 16);
+    points.extend_from_slice(&LEAFLETS);
+    points
+}
+
+/// The trunk as an outline, a little thinner at the top.
+fn trunk() -> Vec<P> {
+    let spine = cubic((0.0, 0.0), (-2.0, -30.0), (4.0, -62.0), (22.0, -92.0), 20);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for (i, &(x, y)) in spine.iter().enumerate() {
+        let (a, b) = (spine[i.saturating_sub(1)], spine[(i + 1).min(spine.len() - 1)]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+        let half = 4.6 - 1.4 * i as f32 / 20.0;
+        let (nx, ny) = (-dy / len * half, dx / len * half);
+        left.push((x + nx, y + ny));
+        right.push((x - nx, y - ny));
+    }
+    right.reverse();
+    left.extend(right);
+    left
+}
+
+/// One palm placed at `at` (the trunk's foot), mirrored or not: its outlines
+/// and its coconuts (centre, radius).
+fn palm(at: P, mirror: bool, scale: f32) -> (Vec<Vec<P>>, Vec<(P, f32)>) {
+    // (mirrored, degrees, size): the SVG's `<use>`s, back ones first.
+    const FRONDS: [(bool, f32, f32); 11] = [
+        (false, -62.0, 0.62), (true, -60.0, 0.6), (false, -100.0, 0.5), (false, -24.0, 0.9),
+        (false, 10.0, 1.0), (false, 40.0, 0.92), (false, 72.0, 0.74), (true, -22.0, 0.88),
+        (true, 12.0, 1.0), (true, 42.0, 0.9), (true, 74.0, 0.72),
+    ];
+    let place = |(x, y): P| (at.0 + if mirror { -x } else { x } * scale, at.1 + y * scale);
+    let mut outlines: Vec<Vec<P>> = vec![trunk().into_iter().map(place).collect()];
+    let shape = frond();
+    for (m, degrees, k) in FRONDS {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        outlines.push(
+            shape
+                .iter()
+                .map(|&(x, y)| {
+                    let (x, y) = (x * k, y * k);
+                    let (x, y) = (x * cos - y * sin, x * sin + y * cos);
+                    place((if m { -x } else { x } + 22.0, y - 92.0))
+                })
+                .collect(),
+        );
+    }
+    let nuts = [((-3.0, 4.0), 3.2), ((3.0, 5.0), 3.2), ((0.0, 8.5), 2.8), ((0.0, 0.0), 4.5)]
+        .map(|((x, y), r)| (place((x + 22.0, y - 92.0)), r * scale))
+        .to_vec();
+    (outlines, nuts)
+}
+
+/// Non-zero winding.
+fn inside(p: P, poly: &[P]) -> bool {
+    let mut winding = 0;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let cross = (b.0 - a.0) * (p.1 - a.1) - (p.0 - a.0) * (b.1 - a.1);
+        if a.1 <= p.1 {
+            if b.1 > p.1 && cross > 0.0 {
+                winding += 1;
+            }
+        } else if b.1 <= p.1 && cross < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding != 0
+}
+
+fn hex(c: u32) -> Rgb {
+    [(c >> 16) as f32, ((c >> 8) & 0xff) as f32, (c & 0xff) as f32]
+}
+
+fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/// `stops` (offset, colour) at `t`.
+fn gradient(stops: &[(f32, u32)], t: f32) -> Rgb {
+    let t = t.clamp(stops[0].0, stops[stops.len() - 1].0);
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            return lerp(hex(w[0].1), hex(w[1].1), (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6));
+        }
+    }
+    hex(stops[stops.len() - 1].1)
+}
+
+/// The icon (`docs/brand/opti-vicity-icon.svg`) at `size`, 4x4 samples a
+/// pixel; RGBA, top row first. Below 48 pixels the palms are left out (a
+/// smudge at that size): the sun on the sea alone.
 fn render(size: u32) -> Vec<u8> {
     const SS: u32 = 4;
-    let n = size as f32;
-    let radius = n * 0.22;
-    let inside_square = |x: f32, y: f32| {
-        let (cx, cy) = (x.clamp(radius, n - radius), y.clamp(radius, n - radius));
-        let (dx, dy) = (x - cx, y - cy);
-        dx * dx + dy * dy <= radius * radius
+    const HORIZON: f32 = 184.0;
+    let palms = if size >= 48 {
+        let (mut a, mut nuts) = palm((60.0, 188.0), true, 0.95);
+        let (b, more) = palm((196.0, 188.0), false, 0.95);
+        a.extend(b);
+        nuts.extend(more);
+        let boxes: Vec<(f32, f32, f32, f32)> = a
+            .iter()
+            .map(|o| {
+                o.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(x0, y0, x1, y1), &(x, y)| {
+                    (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+                })
+            })
+            .collect();
+        Some((a, boxes, nuts))
+    } else {
+        None
     };
-    // The play triangle: a little right of the middle.
-    let (ax, ay) = (n * 0.38, n * 0.27);
-    let (bx, by) = (n * 0.38, n * 0.73);
-    let (tx, ty) = (n * 0.75, n * 0.50);
-    let edge = |px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32| {
-        (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
+    // Thin stripes and reflections vanish when small: thicker there.
+    let thick = if size < 48 { 1.8 } else { 1.0 };
+    let color = |x: f32, y: f32| -> Option<Rgb> {
+        // The rounded square (rx 56 of 256).
+        let r = 56.0;
+        let (cx, cy) = (x.clamp(r, 256.0 - r), y.clamp(r, 256.0 - r));
+        if (x - cx).powi(2) + (y - cy).powi(2) > r * r {
+            return None;
+        }
+        let mut c = gradient(&[(0.0, 0x4b2bb0), (0.55, 0xb8449e), (0.75, 0xf07a7f)], y / 256.0);
+        let gap = |from: f32, h: f32| y >= from && y < from + h * thick;
+        let in_sun = (x - 128.0).powi(2) + (y - 150.0).powi(2) <= 70.0 * 70.0;
+        if in_sun && y < HORIZON && !(gap(152.0, 4.0) || gap(162.0, 5.0) || gap(172.0, 6.0)) {
+            c = gradient(&[(0.0, 0xffe08a), (0.6, 0xff9a6e), (1.0, 0xff5a8e)], (y - 80.0) / 104.0);
+        }
+        if y >= HORIZON {
+            c = hex(0x24083d);
+            let bar = |x0: f32, w: f32, y0: f32, alpha: f32, c: &mut Rgb| {
+                if x >= x0 && x < x0 + w && y >= y0 && y < y0 + 4.0 * thick {
+                    *c = lerp(*c, hex(0xff7a8e), alpha);
+                }
+            };
+            bar(84.0, 88.0, 194.0, 0.55, &mut c);
+            bar(102.0, 52.0, 205.0, 0.35, &mut c);
+        }
+        if let Some((outlines, boxes, nuts)) = &palms {
+            let hit = outlines.iter().zip(boxes).any(|(o, &(x0, y0, x1, y1))| {
+                x >= x0 && x <= x1 && y >= y0 && y <= y1 && inside((x, y), o)
+            }) || nuts.iter().any(|&((nx, ny), nr)| (x - nx).powi(2) + (y - ny).powi(2) <= nr * nr);
+            if hit {
+                c = hex(0x1d0733);
+            }
+        }
+        Some(c)
     };
-    let inside_play = |x: f32, y: f32| {
-        let (e0, e1, e2) = (
-            edge(x, y, ax, ay, bx, by),
-            edge(x, y, bx, by, tx, ty),
-            edge(x, y, tx, ty, ax, ay),
-        );
-        (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0) || (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0)
-    };
+    let unit = 256.0 / size as f32;
     let mut px = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
-            let (mut cover, mut white) = (0u32, 0u32);
+            let (mut cover, mut sum) = (0u32, [0.0f32; 3]);
             for sy in 0..SS {
                 for sx in 0..SS {
-                    let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
-                    let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
-                    if inside_square(fx, fy) {
+                    let fx = (x as f32 + (sx as f32 + 0.5) / SS as f32) * unit;
+                    let fy = (y as f32 + (sy as f32 + 0.5) / SS as f32) * unit;
+                    if let Some(c) = color(fx, fy) {
                         cover += 1;
-                        if inside_play(fx, fy) {
-                            white += 1;
+                        for k in 0..3 {
+                            sum[k] += c[k];
                         }
                     }
                 }
             }
-            let total = SS * SS;
-            let t = (x + y) as f32 / (2.0 * n);
-            let (r0, g0, b0) = (0x2f as f32, 0x6b as f32, 0xff as f32);
-            let (r1, g1, b1) = (0x8b as f32, 0x3d as f32, 0xf0 as f32);
-            let w = white as f32 / cover.max(1) as f32;
-            let mix = |a: f32, b: f32| ((a + (b - a) * t) * (1.0 - w) + 255.0 * w).round() as u8;
             let i = ((y * size + x) * 4) as usize;
-            px[i] = mix(r0, r1);
-            px[i + 1] = mix(g0, g1);
-            px[i + 2] = mix(b0, b1);
-            px[i + 3] = (cover * 255 / total) as u8;
+            for k in 0..3 {
+                px[i + k] = (sum[k] / cover.max(1) as f32).round() as u8;
+            }
+            px[i + 3] = (cover * 255 / (SS * SS)) as u8;
         }
     }
     px

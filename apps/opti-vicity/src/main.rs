@@ -15,13 +15,22 @@ mod crash;
 #[cfg(windows)]
 mod diag;
 #[cfg(windows)]
+mod ram;
+#[cfg(windows)]
+mod saves;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod web;
 #[cfg(windows)]
 mod work;
 
 #[cfg(windows)]
 fn main() {
-    ui::main();
+    // The page launcher (WebView2); the plain window where WebView2 is missing.
+    if !web::main() {
+        ui::main();
+    }
 }
 
 #[cfg(windows)]

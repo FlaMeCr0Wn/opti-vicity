@@ -125,6 +125,9 @@ enum Command {
         /// Only the pipelines earlier runs drew with.
         #[arg(long)]
         used: bool,
+        /// Only say how many are left to make: "left <n> of <known>".
+        #[arg(long)]
+        count: bool,
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
@@ -217,7 +220,7 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, count, these } => warm::run(jobs, limit, again, used, count, these),
         Command::Run {
             exe,
             unimplemented,

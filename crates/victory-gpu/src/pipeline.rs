@@ -824,6 +824,8 @@ pub mod known;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
+mod pack;
+#[cfg(windows)]
 mod make;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline

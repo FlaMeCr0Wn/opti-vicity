@@ -3646,10 +3646,31 @@ impl State {
         if room {
             host.texture_slots_room(frame);
         }
+        let baking = crate::texture::BAKING.get();
+        // (`VICTORY_LOW_FIRST`) Low copies made whole, a part of what the
+        // pass may upload (their slots are due below); and first copies made
+        // by this pass may be low ones, not for a bake.
+        struct LowOk;
+        impl Drop for LowOk {
+            fn drop(&mut self) {
+                crate::resource::LOW_OK.set(false);
+            }
+        }
+        let _low_ok = (crate::resource::low_first() != 0 && !baking && sync.is_none()).then(|| {
+            let budget = if crate::residency::critical_commit() {
+                8 << 20
+            } else if crate::residency::soft_caps() && crate::residency::pressured() {
+                32 << 20
+            } else {
+                per_frame / 2
+            };
+            crate::resource::grow_low(frame, budget);
+            crate::resource::LOW_OK.set(true);
+            LowOk
+        });
         // Slots whose texture's memory the runtime mapped, unmapped or
         // wrote since the last pass are due again.
         host.texture_slots_remapped(frame);
-        let baking = crate::texture::BAKING.get();
         if baking {
             host.texture_slots_bake_written(frame);
         }

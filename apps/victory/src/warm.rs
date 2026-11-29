@@ -27,10 +27,20 @@ static PROGRESS: std::sync::LazyLock<bool> =
 
 fn folder() -> Result<PathBuf> {
     let cfg = victory_core::Config::load()?;
-    Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
+    let dir = cfg.cache_subdir("shaders")?.with_file_name("pipelines");
+    // (A clean cache has no such folder yet: "os error 3" further on.)
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(
+    jobs: Option<usize>,
+    limit: Option<usize>,
+    again: bool,
+    used: bool,
+    count: bool,
+    these: Option<String>,
+) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
@@ -38,6 +48,10 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     let fingerprint = known::fingerprint();
+    // Parts a stopped Prepare left: into the pack before anything else.
+    if !count {
+        merge(&dir, &fingerprint);
+    }
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
@@ -63,6 +77,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
+    if count {
+        // For a front end (Neptune's `--count`): left to make of all known.
+        println!("left {} of {}", all.len(), keys.len());
+        return Ok(());
+    }
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
@@ -135,7 +154,17 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    merge(&dir, &fingerprint);
     Ok(())
+}
+
+/// Joins the parts the processes kept into the pack of prepared pipelines,
+/// and says how large it is ("pack <pipelines> <bytes>", for a front end).
+fn merge(dir: &Path, fingerprint: &str) {
+    match known::merge_pack(dir, fingerprint) {
+        Ok(m) => println!("pack {} {} (joined {} now)", m.pipelines, m.bytes, m.added),
+        Err(e) => println!("pack not joined: {e}"),
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

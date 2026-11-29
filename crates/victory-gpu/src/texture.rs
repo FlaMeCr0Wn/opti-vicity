@@ -724,47 +724,87 @@ fn once() -> bool {
 /// cryptographic one, which took 0.27 ms a megabyte, four times the detiling
 /// it was to spare; nobody makes up textures to collide.)
 pub(crate) fn digest(bytes: &[u8]) -> Digest {
-    const K: [u64; 8] = [
-        0xa076_1d64_78bd_642f,
-        0xe703_7ed1_a0b4_28db,
-        0x8ebc_6af0_9c88_c6e3,
-        0x5899_65cc_7537_4cc3,
-        0x1d8e_4e27_c47d_124f,
-        0xeb44_acca_b455_d165,
-        0x9e37_79b9_7f4a_7c15,
-        0xc2b2_ae3d_27d4_eb4f,
-    ];
-    let fold = |a: u64, b: u64| {
-        let p = u128::from(a) * u128::from(b);
-        p as u64 ^ (p >> 64) as u64
-    };
-    let word = |b: &[u8]| {
-        let mut w = [0; 8];
-        w[..b.len()].copy_from_slice(b);
-        u64::from_le_bytes(w)
-    };
-    let mut lanes = [K[0], K[1], K[2], K[3]];
-    let mut step = |block: &[u8; 64]| {
+    let mut d = Digester::new();
+    d.feed(bytes);
+    d.finish()
+}
+
+const DIGEST_K: [u64; 8] = [
+    0xa076_1d64_78bd_642f,
+    0xe703_7ed1_a0b4_28db,
+    0x8ebc_6af0_9c88_c6e3,
+    0x5899_65cc_7537_4cc3,
+    0x1d8e_4e27_c47d_124f,
+    0xeb44_acca_b455_d165,
+    0x9e37_79b9_7f4a_7c15,
+    0xc2b2_ae3d_27d4_eb4f,
+];
+
+fn digest_fold(a: u64, b: u64) -> u64 {
+    let p = u128::from(a) * u128::from(b);
+    p as u64 ^ (p >> 64) as u64
+}
+
+/// [`digest`] fed piece by piece (`VICTORY_LAZY_GPU_VIEW`: a texture read
+/// where it lies, our view of its pages and the title's): the same digest
+/// as of the pieces one after the other.
+pub(crate) struct Digester {
+    lanes: [u64; 4],
+    /// Bytes of a block of 64 not taken yet.
+    carry: [u8; 64],
+    have: usize,
+    len: u64,
+}
+
+impl Digester {
+    pub(crate) fn new() -> Digester {
+        Digester { lanes: [DIGEST_K[0], DIGEST_K[1], DIGEST_K[2], DIGEST_K[3]], carry: [0; 64], have: 0, len: 0 }
+    }
+
+    fn step(lanes: &mut [u64; 4], block: &[u8; 64]) {
+        let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or([0; 8]));
         for (i, lane) in lanes.iter_mut().enumerate() {
             let a = word(&block[16 * i..16 * i + 8]);
             let b = word(&block[16 * i + 8..16 * i + 16]);
             // (What went in is added again: a product with a factor of zero
             // forgets neither the lane nor the block.)
-            *lane = fold(a ^ K[4 + i], b ^ *lane).wrapping_add(a.rotate_left(23) ^ lane.rotate_left(41)) ^ b;
+            *lane = digest_fold(a ^ DIGEST_K[4 + i], b ^ *lane).wrapping_add(a.rotate_left(23) ^ lane.rotate_left(41)) ^ b;
         }
-    };
-    let mut blocks = bytes.chunks_exact(64);
-    for block in &mut blocks {
-        step(block.try_into().unwrap_or(&[0; 64]));
     }
-    let rest = blocks.remainder();
-    let mut last = [0u8; 64];
-    last[..rest.len()].copy_from_slice(rest);
-    step(&last);
-    let len = bytes.len() as u64;
-    let low = fold(lanes[0] ^ K[1], lanes[1] ^ len) ^ fold(lanes[2] ^ K[3], lanes[3] ^ K[5]);
-    let high = fold(lanes[0].rotate_left(32) ^ K[6], lanes[2] ^ len) ^ fold(lanes[1].rotate_left(32) ^ K[7], lanes[3] ^ K[2]);
-    Digest(u128::from(low) << 64 | u128::from(high))
+
+    pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
+        self.len += bytes.len() as u64;
+        if self.have != 0 {
+            let n = (64 - self.have).min(bytes.len());
+            self.carry[self.have..self.have + n].copy_from_slice(&bytes[..n]);
+            self.have += n;
+            bytes = &bytes[n..];
+            if self.have < 64 {
+                return;
+            }
+            let block = self.carry;
+            Self::step(&mut self.lanes, &block);
+            self.have = 0;
+        }
+        let mut blocks = bytes.chunks_exact(64);
+        for block in &mut blocks {
+            Self::step(&mut self.lanes, block.try_into().unwrap_or(&[0; 64]));
+        }
+        let rest = blocks.remainder();
+        self.carry[..rest.len()].copy_from_slice(rest);
+        self.have = rest.len();
+    }
+
+    pub(crate) fn finish(mut self) -> Digest {
+        let mut last = [0u8; 64];
+        last[..self.have].copy_from_slice(&self.carry[..self.have]);
+        Self::step(&mut self.lanes, &last);
+        let (lanes, len, k) = (self.lanes, self.len, DIGEST_K);
+        let low = digest_fold(lanes[0] ^ k[1], lanes[1] ^ len) ^ digest_fold(lanes[2] ^ k[3], lanes[3] ^ k[5]);
+        let high = digest_fold(lanes[0].rotate_left(32) ^ k[6], lanes[2] ^ len)
+            ^ digest_fold(lanes[1].rotate_left(32) ^ k[7], lanes[3] ^ k[2]);
+        Digest(u128::from(low) << 64 | u128::from(high))
+    }
 }
 
 /// See [`digest`].
@@ -1547,6 +1587,29 @@ impl Staging {
             }
             return size;
         }
+        // (`VICTORY_LAZY_GPU_VIEW`) Memory with no view on the host yet is read
+        // where it lies, through the runtime's view of its pages, and copied
+        // only to detile it when it changed.
+        if !through_copy() && crate::lazyview::any(self.memory as usize, size) {
+            let mut d = Digester::new();
+            crate::lazyview::pieces(self.memory as usize, size, |piece| d.feed(piece));
+            let hash = d.finish();
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
+            if last.hash == Some(hash) {
+                return size;
+            }
+            return with_title(self.memory, size, |tiled| {
+                // (What was read to detile is what is hashed: a change since
+                // the look above is taken at the next refresh.)
+                last.hash = Some(digest(tiled));
+                found_blind(last);
+                self.detile(tiled);
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+                size
+            });
+        }
         if through_copy() {
             return with_title(self.memory, size, |tiled| {
                 let hash = digest(tiled);
@@ -1918,7 +1981,10 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
             // SAFETY: plain data the query filled in.
             let valid = asked && unsafe { entry.VirtualAttributes.Flags } & 1 != 0;
             let mut byte = [0u8];
-            if valid || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte) {
+            // (`VICTORY_LAZY_GPU_VIEW`) A view not mapped yet is there: the
+            // read that follows maps it.
+            let lazy = crate::lazyview::any((page + i) * KERNEL_PAGE, 1);
+            if valid || lazy || crate::host::read_into(((page + i) * KERNEL_PAGE) as *const u8, &mut byte) {
                 there += 1;
             } else if all {
                 return (there, of);
@@ -1931,6 +1997,7 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
 
 fn committed_by_query(at: *const u8, len: usize) -> bool {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    crate::lazyview::real(at as usize, len, crate::lazyview::Cause::Query);
     let mut p = at as usize;
     let end = p + len;
     while p < end {
@@ -2006,6 +2073,7 @@ fn host_mapped_bytes(at: *const u8, len: usize) -> u64 {
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
     let start = at as usize;
     let end = start.saturating_add(len);
+    crate::lazyview::real(start, len, crate::lazyview::Cause::Query);
     if !committed(at, 1) && !committed((end - 1) as *const u8, 1) {
         return 0;
     }

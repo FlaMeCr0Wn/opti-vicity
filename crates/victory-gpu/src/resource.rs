@@ -1455,6 +1455,145 @@ pub(crate) fn want_level(this: This, first: u32) {
     }
 }
 
+/// (`VICTORY_LOW_FIRST=<pixels>`, 16 to 1024; 0 or unset: off) Low levels
+/// first. The texture pass picked by index makes a texture's first host copy
+/// from the level whose larger side is that many pixels or fewer (the small
+/// levels are the first bytes of a console texture: a few KiB to read, detile
+/// and upload), so a scene's textures all show at once, blurred, instead of
+/// a backlog of whole ones showing late; [`grow_low`] then has them made
+/// again whole, a budget of bytes a frame, by the held-levels path
+/// ([`want_level`]). In a walk of the world 1,116 frames took over 100 ms and
+/// the textures picked by index waited for their memory and the pass's cap.
+#[cfg(windows)]
+pub(crate) fn low_first() -> u32 {
+    static PX: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PX.get_or_init(|| {
+        let px = std::env::var("VICTORY_LOW_FIRST").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+        let px = if px == 0 { 0 } else { px.clamp(16, 1024) };
+        if px != 0 {
+            tracing::info!(
+                px,
+                "VICTORY_LOW_FIRST: textures picked by index are first made from their levels of {px} pixels or fewer, and whole in the frames after"
+            );
+        }
+        if held_only() { px } else { 0 }
+    })
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// The thread runs the texture pass picked by index, not a bake: a first
+    /// host copy made now may be of the low levels ([`low_first`]).
+    pub(crate) static LOW_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A host copy made of the low levels only, to be made whole: the title
+/// texture (and its record's address, for the table of those alive), where
+/// its memory starts, the first level its views show, the frame, the bytes
+/// of the whole copy.
+#[cfg(windows)]
+struct Low {
+    this: usize,
+    key: usize,
+    start: u64,
+    first: u32,
+    frame: u64,
+    bytes: u64,
+}
+
+#[cfg(windows)]
+static LOWS: std::sync::Mutex<std::collections::VecDeque<Low>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Since the last line: copies made low, made whole again, gone before that,
+/// and bytes the low copies left for later.
+#[cfg(windows)]
+pub(crate) static LOW_COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The first level of a low copy of a texture described by `desc` whose
+/// whole copy would begin at `base`: past `base`, the first whose larger side
+/// is [`low_first`] pixels or fewer that a host copy can begin at.
+#[cfg(windows)]
+fn low_base(desc: &ResourceDesc, base: u32) -> u32 {
+    let px = u64::from(low_first());
+    let last = u32::from(desc.mip_levels).saturating_sub(1);
+    let mut k = base;
+    while k < last && (desc.width >> k).max(u64::from(desc.height) >> k) > px {
+        k += 1;
+    }
+    if k == base {
+        return base;
+    }
+    base_level(desc, k).max(base)
+}
+
+/// Makes whole again the low copies made at least two frames before `frame`,
+/// the oldest first, up to `budget` bytes of whole copies (one at least):
+/// [`want_level`] lets the low copy go, and the slots that show the texture
+/// are due at the pass that follows, which makes and uploads the whole copy
+/// and shows it in the list that uploads it. Returns how many.
+#[cfg(windows)]
+pub(crate) fn grow_low(frame: u64, budget: u64) -> usize {
+    use std::sync::atomic::Ordering::Relaxed;
+    if low_first() == 0 {
+        return 0;
+    }
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+        let last = LAST.load(Relaxed);
+        if now >= last + 5 && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            let c = [0, 1, 2, 3].map(|i| LOW_COUNTS[i].swap(0, Relaxed));
+            tracing::info!(
+                "low levels first (VICTORY_LOW_FIRST) in {} s: {} textures made low first ({:.1} MB of whole copies left for later), {} made whole, {} gone before; {} wait",
+                now - last,
+                c[0],
+                c[3] as f64 / 1e6,
+                c[1],
+                c[2],
+                LOWS.lock().unwrap_or_else(|e| e.into_inner()).len()
+            );
+        }
+    }
+    let mut todo = Vec::new();
+    {
+        let mut lows = LOWS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut spent = 0;
+        while let Some(low) = lows.front() {
+            if low.frame + 2 > frame || (!todo.is_empty() && spent + low.bytes > budget) || todo.len() >= 512 {
+                break;
+            }
+            spent += low.bytes;
+            todo.extend(lows.pop_front());
+        }
+    }
+    if todo.is_empty() {
+        return 0;
+    }
+    let mut grown = 0;
+    let all = textures();
+    for low in todo {
+        // (A texture freed since leaves the table first; its record's
+        // address may hold a newer one, of other memory.)
+        if !all.contains(&low.key) {
+            LOW_COUNTS[2].fetch_add(1, Relaxed);
+            continue;
+        }
+        let this = low.this as This;
+        let r = resource(this);
+        if r.data() as u64 != low.start {
+            LOW_COUNTS[2].fetch_add(1, Relaxed);
+            continue;
+        }
+        want_level(this, low.first);
+        let span = footprint(&r.desc).map_or(low.bytes, |f| f.size);
+        crate::descriptor::host::remapped(low.start as usize, span as usize);
+        LOW_COUNTS[1].fetch_add(1, Relaxed);
+        grown += 1;
+    }
+    grown
+}
+
 /// Counts for the memory line: host copies of textures the title fills
 /// alive and their bytes; such copies let go as idle since the start and
 /// their bytes; made again after that and their bytes; and host copies made
@@ -1721,6 +1860,29 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 base = base_level(&r.desc, first).max(dropped);
             } else {
                 base = dropped;
+            }
+            // (`VICTORY_LOW_FIRST`) The low levels first, the whole copy in a
+            // frame or more ([`grow_low`]); not for a copy made whole by it.
+            // Block-compressed textures only (BC1-BC5, BC6H, BC7: colours,
+            // normals): a texture of other texels may be data a shader reads
+            // texel by texel (light tables), which its low levels are not.
+            let compressed = matches!(r.desc.format, 70..=84 | 94..=99);
+            if low_first() != 0 && LOW_OK.get() && compressed && !r.host.grown.load(Relaxed) {
+                let low = low_base(&r.desc, base);
+                let whole = footprint(&r.desc.from_level(base)).map_or(0, |f| f.size);
+                if low > base && whole >= 256 << 10 {
+                    LOW_COUNTS[0].fetch_add(1, Relaxed);
+                    LOW_COUNTS[3].fetch_add(whole, Relaxed);
+                    LOWS.lock().unwrap_or_else(|e| e.into_inner()).push_back(Low {
+                        this: this as usize,
+                        key: std::ptr::from_ref::<Resource>(r) as usize,
+                        start: r.data() as u64,
+                        first: if first == u32::MAX { base } else { first },
+                        frame: crate::frame::current(),
+                        bytes: whole,
+                    });
+                    base = low;
+                }
             }
         }
         let texture = match texture {

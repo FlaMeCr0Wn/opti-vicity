@@ -2171,6 +2171,10 @@ fn is_view(start: usize, end: usize) -> bool {
     };
     static HOLES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let holes = *HOLES.get_or_init(|| std::env::var_os("VICTORY_GUARD_HOLES").is_none_or(|v| v != "0"));
+    // (`VICTORY_LAZY_GPU_VIEW`) A view not mapped on the host yet.
+    if crate::lazyview::any(start, end.saturating_sub(start)) {
+        return true;
+    }
     let mut at = start;
     loop {
         // SAFETY: plain data filled in by the query.
@@ -2270,6 +2274,12 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
     }
     // Ahead of the protection.
     PROTECTED.set(block);
+    // (`VICTORY_LAZY_GPU_VIEW`) No view on the host yet: guarded as it is.
+    if crate::lazyview::guard(block * BLOCK, true) {
+        g.protected.insert(block);
+        return true;
+    }
+    crate::lazyview::real(block * BLOCK, BLOCK, crate::lazyview::Cause::Protect);
     let mut old = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -2298,7 +2308,8 @@ fn protect_alias(g: &mut Guards, block: usize) -> bool {
 /// [`protect`] for one range, without the other views of its pages.
 fn protect_here(g: &mut Guards, from: usize, to: usize) {
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
-    let set = |from: usize, to: usize| {
+    let host = |from: usize, to: usize| {
+        crate::lazyview::real(from * BLOCK, (to - from) * BLOCK, crate::lazyview::Cause::Protect);
         let mut old = 0;
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
@@ -2324,6 +2335,14 @@ fn protect_here(g: &mut Guards, from: usize, to: usize) {
             tally(8, started.elapsed().as_nanos() as u64);
         }
         done
+    };
+    // (`VICTORY_LAZY_GPU_VIEW`) Blocks with no view on the host yet are
+    // guarded as they are; the others as before.
+    let set = |from: usize, to: usize| {
+        if crate::lazyview::any(from * BLOCK, (to - from) * BLOCK) {
+            return (from..to).all(|b| crate::lazyview::guard(b * BLOCK, true) || host(b, b + 1));
+        }
+        host(from, to)
     };
     let note = |g: &mut Guards, from: usize, to: usize| {
         g.protected.insert_all(from..to);
@@ -2362,6 +2381,7 @@ fn uncommitted_end(block: usize) -> usize {
     use windows_sys::Win32::System::Memory::{
         MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
+    crate::lazyview::real(block * BLOCK, BLOCK, crate::lazyview::Cause::Query);
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -2539,6 +2559,11 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
         PUBLISHED.clear(block);
     }
     for &block in blocks {
+        // (`VICTORY_LAZY_GPU_VIEW`) A guard kept on a block with no view.
+        if crate::lazyview::guard(block * BLOCK, false) {
+            PROTECTED.clear(block);
+            continue;
+        }
         let mut old = 0;
         // SAFETY: a block we made read-only.
         unsafe {
@@ -2921,6 +2946,7 @@ fn readable_view(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualQuery,
     };
+    crate::lazyview::real(at, 1, crate::lazyview::Cause::Query);
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -3372,6 +3398,7 @@ pub(crate) fn probe_protect(blocks: &[usize]) -> Vec<usize> {
         if g.protected.contains(block) || PROTECTED.any(block, block + 1) || g.left_alone(block) {
             continue;
         }
+        crate::lazyview::real(block * BLOCK, BLOCK, crate::lazyview::Cause::Protect);
         let mut old = 0;
         // SAFETY: title memory; only its protection changes, and back below
         // if it was not plain read-write.
@@ -3434,6 +3461,17 @@ pub(crate) fn install() {
         let _fault = crate::timeline::span("a fault looked at");
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
+        // (`VICTORY_LAZY_GPU_VIEW`) A view noted but not mapped on the host
+        // yet: made real, and the access goes on (whichever handler is first).
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::lazyview::any(r.ExceptionInformation[1], 1)
+        {
+            crate::lazyview::real(r.ExceptionInformation[1], 1, crate::lazyview::Cause::Fault);
+            if !crate::lazyview::any(r.ExceptionInformation[1], 1) {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+        }
         const READ: usize = 0;
         const WRITE: usize = 1;
         // A fault of our own copies (`crate::safecopy`): whatever it is, if

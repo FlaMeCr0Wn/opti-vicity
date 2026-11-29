@@ -117,7 +117,7 @@ pub extern "system" fn CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
-    hook(hwnd);
+    hook(hwnd, parent);
     hwnd
 }
 
@@ -143,7 +143,7 @@ pub extern "system" fn CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
-    hook(hwnd);
+    hook(hwnd, parent);
     hwnd
 }
 
@@ -226,8 +226,11 @@ fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
     )
 }
 
-/// Puts our procedure in front of the title's.
-fn hook(hwnd: HWND) {
+/// Puts our procedure in front of the title's. (Neptune) A top-level window
+/// (no parent) is the title's picture: raw mouse input is asked for on it,
+/// for looking around with the mouse (`gameinput::watch_raw_mouse`, which
+/// takes only the first).
+fn hook(hwnd: HWND, parent: HWND) {
     if hwnd.is_null() {
         return;
     }
@@ -237,6 +240,9 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
+    }
+    if parent.is_null() {
+        super::gameinput::watch_raw_mouse(hwnd);
     }
 }
 
@@ -260,6 +266,28 @@ extern "system" fn window_proc(
     // menu. The mouse still opens it from the title bar.
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
+    }
+    // (Neptune) The title reads no mouse; the input hub turns wheel notches
+    // into D-pad steps, so its menus scroll. The message still reaches the
+    // title's procedure.
+    if message == wm::WM_MOUSEWHEEL {
+        super::gameinput::mouse_wheel((wparam >> 16) as u16 as i16);
+    }
+    // (Neptune) Raw mouse movement for looking around while the pointer is
+    // taken. The message still goes on to the title's procedure, whose default
+    // handling frees the input's data.
+    if message == wm::WM_INPUT {
+        super::gameinput::raw_input(lparam);
+    }
+    // (Neptune) While the mouse looks around the pointer is not drawn over the
+    // picture; once it is let go (F9, Esc, Alt+Tab) it is shown again.
+    if message == wm::WM_SETCURSOR
+        && (lparam & 0xFFFF) as u32 == wm::HTCLIENT
+        && super::gameinput::pointer_captured()
+    {
+        // SAFETY: a null cursor hides it while it is over the client area.
+        unsafe { wm::SetCursor(std::ptr::null_mut()) };
+        return 1;
     }
     // SAFETY: the procedure `hook` stored, called the way the system would.
     unsafe {

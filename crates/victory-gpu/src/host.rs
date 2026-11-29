@@ -9448,6 +9448,12 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     if len == 0 {
         return;
     }
+    // (`VICTORY_LAZY_GPU_VIEW`) The source is read through the runtime's
+    // view where no view is mapped (`read`); a title destination is made
+    // real, as the kernel writes it.
+    if title_dst {
+        crate::lazyview::real(dst as usize, len, crate::lazyview::Cause::KernelRead);
+    }
     // A title destination that is not all mapped is left alone. Asking
     // Windows first (`VirtualQuery`) walks the page tables to the end of
     // the destination's region: in the title's big blocks that is
@@ -9503,6 +9509,7 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
 /// After a failed bulk read into host memory, skip contiguous holes. Never
 /// cache the query across copies: the title may remap the same address.
 fn read_sparse(src: *const u8, dst: *mut u8, len: usize) {
+    crate::lazyview::real(src as usize, len, crate::lazyview::Cause::KernelRead);
     crate::pagekinds::our_read(src as usize, len);
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualQuery,
@@ -9618,6 +9625,17 @@ pub(crate) fn read_there(src: *const u8, dst: &mut [u8]) -> usize {
 /// Copies `len` bytes from `src` to `dst` unless a source page is not
 /// readable.
 fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    // (`VICTORY_LAZY_GPU_VIEW`) Blocks with no view on the host yet are read
+    // through the runtime's view of their pages.
+    crate::lazyview::through(src as usize, dst, len, false, |off, n| {
+        // SAFETY: inside both ranges.
+        read_host(unsafe { src.add(off) }, unsafe { dst.add(off) }, n)
+    })
+}
+
+fn read_host(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    // (`VICTORY_LAZY_GPU_VIEW`) The kernel sees an unmapped view as absent.
+    crate::lazyview::real(src as usize, len, crate::lazyview::Cause::KernelRead);
     let _kinds = crate::pagekinds::Timed::new(crate::pagekinds::Work::CopyFromTitle, src as usize, len);
     crate::pagekinds::our_read(src as usize, len);
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;

@@ -848,6 +848,121 @@ pub(crate) mod stream_log {
     }
 }
 
+/// The streaming meter (`VICTORY_DSTORAGE_METER=1`; the launcher's
+/// diagnostic mode sets it): every 5 s with loads in them, an info line on
+/// how long the title's batches took (a status entry, from the title
+/// enqueuing it to our writing it: on the console a scene's batches end in
+/// milliseconds, and the title waits on them), and where the time of the
+/// requests in them went: reading the file, BCPack, and writing to physical
+/// pages without a view of them (the pages are copied, and a page the host
+/// refuses is tried again after a sleep, which a short commit makes common).
+pub(crate) mod meter {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    pub(crate) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var_os("VICTORY_DSTORAGE_METER").is_some_and(|v| v == "1");
+            if on {
+                std::thread::Builder::new()
+                    .name("dstorage meter".into())
+                    .spawn(report)
+                    .ok();
+            }
+            on
+        })
+    }
+
+    /// Batch times in milliseconds since the last line.
+    static BATCHES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static REQUESTS: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    /// Nanoseconds: requests run, files read, BCPack decoded.
+    static BUSY: AtomicU64 = AtomicU64::new(0);
+    static READ: AtomicU64 = AtomicU64::new(0);
+    static BCPACK: AtomicU64 = AtomicU64::new(0);
+    /// Writes to physical pages through no view: how many, their time, how
+    /// many needed tries again, the milliseconds slept for those, and those
+    /// that failed in the end.
+    static COPIED: AtomicU64 = AtomicU64::new(0);
+    static COPIED_NS: AtomicU64 = AtomicU64::new(0);
+    static RETRIED: AtomicU64 = AtomicU64::new(0);
+    static SLEPT_MS: AtomicU64 = AtomicU64::new(0);
+    static FAILED: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn batch(ms: u64) {
+        if on() {
+            BATCHES.lock().unwrap_or_else(|e| e.into_inner()).push(ms.min(u64::from(u32::MAX)) as u32);
+        }
+    }
+
+    pub(super) fn request(bytes: u64, busy: Duration, bcpack: bool) {
+        if on() {
+            REQUESTS.fetch_add(1, Relaxed);
+            BYTES.fetch_add(bytes, Relaxed);
+            BUSY.fetch_add(busy.as_nanos() as u64, Relaxed);
+            if bcpack {
+                BCPACK.fetch_add(busy.as_nanos() as u64, Relaxed);
+            }
+        }
+    }
+
+    pub(super) fn read(took: Duration) {
+        if on() {
+            READ.fetch_add(took.as_nanos() as u64, Relaxed);
+        }
+    }
+
+    pub(super) fn copied(took: Duration, tries: u32, slept_ms: u64, written: bool) {
+        if on() {
+            COPIED.fetch_add(1, Relaxed);
+            COPIED_NS.fetch_add(took.as_nanos() as u64, Relaxed);
+            if tries > 0 {
+                RETRIED.fetch_add(1, Relaxed);
+                SLEPT_MS.fetch_add(slept_ms, Relaxed);
+            }
+            if !written {
+                FAILED.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    fn report() {
+        let ms = |n: &AtomicU64| n.swap(0, Relaxed) as f64 / 1e6;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let mut batches = std::mem::take(&mut *BATCHES.lock().unwrap_or_else(|e| e.into_inner()));
+            let requests = REQUESTS.swap(0, Relaxed);
+            if batches.is_empty() && requests == 0 {
+                continue;
+            }
+            batches.sort_unstable();
+            let at = |q: f64| batches.get(((batches.len() as f64 * q) as usize).min(batches.len().saturating_sub(1))).copied().unwrap_or(0);
+            tracing::info!(
+                batches = batches.len(),
+                batch_ms_p50 = at(0.5),
+                batch_ms_p90 = at(0.9),
+                batch_ms_max = batches.last().copied().unwrap_or(0),
+                batches_over_100ms = batches.iter().filter(|&&b| b >= 100).count(),
+                batch_ms_sum = batches.iter().map(|&b| u64::from(b)).sum::<u64>(),
+                requests,
+                mb = BYTES.swap(0, Relaxed) / 1_000_000,
+                busy_ms = format_args!("{:.0}", ms(&BUSY)),
+                read_ms = format_args!("{:.0}", ms(&READ)),
+                bcpack_ms = format_args!("{:.0}", ms(&BCPACK)),
+                copied = COPIED.swap(0, Relaxed),
+                copied_ms = format_args!("{:.0}", ms(&COPIED_NS)),
+                retried = RETRIED.swap(0, Relaxed),
+                slept_ms = SLEPT_MS.swap(0, Relaxed),
+                failed = FAILED.swap(0, Relaxed),
+                "dstorage meter: last 5 s"
+            );
+        }
+    }
+}
+
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
@@ -870,6 +985,7 @@ fn work(scheduler: &'static Scheduler) {
         lanes = scheduler.lock();
         lanes.finish(&job, result);
         lanes.count(&job, started);
+        meter::request(u64::from(job.request.destination_size), started.elapsed(), job.request.options & BCPACK != 0);
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
@@ -1050,6 +1166,7 @@ impl Lane {
                 stream_log::line(format_args!("S\t{:x}\t{seq}\t{}\t{at}", status.array as usize, status.enqueued));
                 status.written().store(at, Ordering::Relaxed);
             }
+            meter::batch(stream_log::now().saturating_sub(status.enqueued));
             status
                 .entry()
                 .store(first.unwrap_or(S_OK), Ordering::Release);
@@ -1710,6 +1827,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         victory_gpu::kernel_will_write(out.as_ptr() as usize + done, out.len() - done);
     };
     READING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    meter::read(started.elapsed());
     result
 }
 
@@ -1792,13 +1910,17 @@ fn into_pages(
     let retries = *RETRIES.get_or_init(|| {
         std::env::var("VICTORY_DSTORAGE_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(12)
     });
+    let began = std::time::Instant::now();
     let mut written = super::xmem::write_physical(pages, offset, &data[..n]);
-    let mut tries = 0;
+    let (mut tries, mut slept) = (0, 0);
     while !written && tries < retries {
-        std::thread::sleep(std::time::Duration::from_millis((2u64 << tries.min(6)).min(128)));
+        let nap = (2u64 << tries.min(6)).min(128);
+        std::thread::sleep(std::time::Duration::from_millis(nap));
+        slept += nap;
         tries += 1;
         written = super::xmem::write_physical(pages, offset, &data[..n]);
     }
+    meter::copied(began.elapsed(), tries, slept, written);
     if written {
         super::xmem::pages_written(pages, offset, n);
         if tries > 0 {

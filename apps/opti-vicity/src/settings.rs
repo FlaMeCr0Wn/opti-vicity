@@ -44,6 +44,10 @@ pub struct Config {
     pub render_scale: String,
     /// Frame generation: "0" (off), "amd" (AMD FSR 3, 2x) or "2" to "6" (DLSS, RTX 40 and later).
     pub framegen: String,
+    /// (No switch on screen; on by default since the WIP after d793db2, where it
+    /// took most of the hitches away) The title's GPU view kept unmapped until
+    /// touched (`VICTORY_LAZY_GPU_VIEW=1`); `lazy_gpu_view=0` turns it off.
+    pub lazy_gpu_view: bool,
 }
 
 impl Default for Config {
@@ -58,6 +62,7 @@ impl Default for Config {
             upscaler: "game".into(),
             render_scale: "quality".into(),
             framegen: "0".into(),
+            lazy_gpu_view: true,
         }
     }
 }
@@ -84,6 +89,7 @@ impl Config {
                 "upscaler" if !value.is_empty() => cfg.upscaler = value.to_ascii_lowercase(),
                 "render_scale" if !value.is_empty() => cfg.render_scale = value.to_ascii_lowercase(),
                 "framegen" if !value.is_empty() => cfg.framegen = value.to_ascii_lowercase(),
+                "lazy_gpu_view" => cfg.lazy_gpu_view = on,
                 _ => {}
             }
         }
@@ -97,7 +103,7 @@ impl Config {
             .map(|g| g.display().to_string())
             .unwrap_or_default();
         let text = format!(
-            "game={game}\nseries_x={}\noverlay={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\n",
+            "game={game}\nseries_x={}\noverlay={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\n",
             u8::from(self.series_x),
             u8::from(self.overlay),
             u8::from(self.small_card),
@@ -105,7 +111,8 @@ impl Config {
             u8::from(self.diagnostic),
             self.upscaler,
             self.render_scale,
-            self.framegen
+            self.framegen,
+            u8::from(self.lazy_gpu_view)
         );
         let _ = std::fs::create_dir_all(local_dir());
         let _ = std::fs::write(config_file(), text);
@@ -173,8 +180,12 @@ pub fn engine_stamp(engine: &Path) -> String {
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    format!("{len}:{modified}")
+    format!("{len}:{modified}:{PREPARED_FOR}")
 }
+
+/// Settings that change the translations (and so the pipelines): a new value
+/// here has the next Play prepare again, as a new engine does.
+const PREPARED_FOR: &str = "a4";
 
 pub fn stamp_file(cache: &Path) -> PathBuf {
     cache.join("opti-prepared.txt")
@@ -219,6 +230,8 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     let mut set: Vec<(String, String)> = vec![
         ("VICTORY_GAME_DIR".into(), game.display().to_string()),
         ("VICTORY_CACHE_DIR".into(), cache.display().to_string()),
+        // The launcher's own data folder: saves no other engine build writes.
+        ("VICTORY_DATA_DIR".into(), crate::saves::data_dir().display().to_string()),
     ];
     let fixed: &[(&str, &str)] = &[
         ("VICTORY_LOG", "warn"),
@@ -240,6 +253,10 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_WIDE_MERGE", "1"),
         ("VICTORY_MIRROR_FAST", "1"),
         ("VICTORY_ASYNC_SUBMIT", "1"),
+        // The title's list calls are written down and translated by threads
+        // of ours. Measured 2026-11-27 (bench save, two runs each, 5800X3D):
+        // median 66 and 67 ms without, 54 and 57 ms with; P90 86 to 66.
+        ("VICTORY_THIN", "1"),
         ("VICTORY_QUEUE2", "1"),
         ("VICTORY_INDIRECT_WINDOW", "1"),
         ("VICTORY_TEXTURE_NO_WAIT", "1"),
@@ -289,10 +306,18 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_AMBIENT_AIR", "1.5"),
         // First visits: wait up to 2 s for a pipeline still compiling instead of skipping the draw.
         ("VICTORY_PIPELINE_WAIT_MS", "2000"),
-        // Pipelines with static samplers kept in the library too: the 3080 Ti
-        // reads them right when loaded in another process (examples/
-        // sampler_order_probe), and ~1,600 are then not compiled each session.
-        ("VICTORY_LIBRARY_STATIC_SAMPLERS", "1"),
+        // Pipelines with static samplers are made each session, never loaded
+        // from the library: loaded in another process they read through the
+        // wrong samplers. The probe (examples/sampler_order_probe) passed on a
+        // 3080 Ti, but the game did not (2026-11-29: posterized light with
+        // halos whenever they came from the library, smooth when made in the
+        // run, the clean test).
+        ("VICTORY_LIBRARY_STATIC_SAMPLERS", "0"),
+        // One interpolation mode per signature register (the notes' A4): 45
+        // programs failed DXIL validation without it (foliage, colours, face
+        // light), and texture reuploads went 54 -> 34 with no fps cost. The
+        // translator keys its cache on it, so turning it on translates again.
+        ("VICTORY_ONE_MODE_PER_REGISTER", "1"),
     ];
     set.extend(fixed.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
     set.push((
@@ -308,17 +333,30 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     // and restart" ends the game with code 82 for the launcher to start it again.
     set.push(("VICTORY_MENU_FILE".into(), config_file().display().to_string()));
     set.push(("VICTORY_MENU_RESTART".into(), "1".into()));
+    // VICTORY_THIN's threads: about one per physical core, 4 to 8.
+    let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
+    set.push(("VICTORY_THIN_THREADS".into(), (logical / 2).clamp(4, 8).to_string()));
     let left_out = left_out(cache);
     if !left_out.is_empty() {
         set.push(("VICTORY_LEAVE_OUT".into(), left_out.join(",")));
     }
+    if cfg.lazy_gpu_view {
+        set.push(("VICTORY_LAZY_GPU_VIEW".into(), "1".into()));
+    }
     if cfg.diagnostic {
         // The detailed log, a line for every long frame with what it was
-        // made of, and where the threads wait when no frame comes for 5 s.
+        // made of, and where the threads wait when no frame comes for 5 s;
+        // and the title's page mapping calls (streaming) every 5 s, with the
+        // system calls in them over 5 ms: walking the map, long frames spend
+        // 60-170 ms in them. And the DirectStorage batches every 5 s: how
+        // long the title waited on them and where their time went (reads,
+        // BCPack, page writes slept on while commit was short).
         for (key, value) in [
             ("VICTORY_LOG", "info"),
             ("VICTORY_FRAME_LOG", "1"),
             ("VICTORY_HANG_WATCH_S", "5"),
+            ("VICTORY_REMAP_METER", "1"),
+            ("VICTORY_DSTORAGE_METER", "1"),
         ] {
             set.retain(|(k, _)| k != key);
             set.push((key.into(), value.into()));

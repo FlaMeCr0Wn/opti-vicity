@@ -780,8 +780,12 @@ impl HostPipeline {
                 &name,
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateComputePipelineState(&desc) },
+                // SAFETY: as above; the copy's pointers are the description's.
+                |cached| unsafe {
+                    let mut d = std::ptr::read(&desc);
+                    d.CachedPSO = cached_pso(cached);
+                    host.device.CreateComputePipelineState(&d)
+                },
             );
             let pso = match made {
                 Ok(pso) => pso,
@@ -929,8 +933,12 @@ impl HostPipeline {
                 name,
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
-                // SAFETY: as above.
-                || unsafe { host.device.CreateGraphicsPipelineState(desc) },
+                // SAFETY: as above; the copy's pointers are the description's.
+                |cached| unsafe {
+                    let mut d = std::ptr::read(desc);
+                    d.CachedPSO = cached_pso(cached);
+                    host.device.CreateGraphicsPipelineState(&d)
+                },
             )
         };
         let mut made = make(&desc, &name(rect_gs.as_ref()));
@@ -1006,7 +1014,7 @@ impl HostPipeline {
 
 /// A stream subobject: its type, then its description, pointer-aligned.
 #[repr(C, align(8))]
-struct Sub<T>(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, T);
+pub(super) struct Sub<T>(pub(super) D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, pub(super) T);
 
 fn stream_pipeline<S>(
     device: &ID3D12Device,
@@ -1023,9 +1031,47 @@ fn stream_pipeline<S>(
         name,
         // SAFETY: the stream holds whole subobjects pointing at live data.
         |library, name| unsafe { library.LoadPipeline(name, &desc) },
-        // SAFETY: as above.
-        || unsafe { device.CreatePipelineState(&desc) },
+        |cached| match cached {
+            // SAFETY: as above.
+            None => unsafe { device.CreatePipelineState(&desc) },
+            Some(blob) => {
+                let mut with = stream_with_blob(&*stream, blob);
+                let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
+                    SizeInBytes: with.len() * 8,
+                    pPipelineStateSubobjectStream: with.as_mut_ptr().cast(),
+                };
+                // SAFETY: whole subobjects pointing at live data.
+                unsafe { device.CreatePipelineState(&desc) }
+            }
+        },
     )
+}
+
+/// The stream `stream` again with a subobject of the driver's blob `blob`
+/// after it, in words of 8 bytes (subobjects are pointer-aligned, and so is
+/// every stream's size).
+pub(super) fn stream_with_blob<S>(stream: &S, blob: &[u8]) -> Vec<u64> {
+    type Cached = Sub<D3D12_CACHED_PIPELINE_STATE>;
+    let words = size_of::<S>().div_ceil(8);
+    let mut with = vec![0u64; words + size_of::<Cached>().div_ceil(8)];
+    // SAFETY: `stream` is `size_of::<S>()` bytes; `with` has room for it
+    // and the subobject, at an 8-byte boundary.
+    unsafe {
+        std::ptr::copy_nonoverlapping(std::ptr::from_ref(stream).cast::<u8>(), with.as_mut_ptr().cast::<u8>(), size_of::<S>());
+        with.as_mut_ptr()
+            .add(words)
+            .cast::<Cached>()
+            .write(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(Some(blob))));
+    }
+    with
+}
+
+/// A cached pipeline state for a description: the blob, or none.
+fn cached_pso(blob: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
+    blob.map_or_else(Default::default, |b| D3D12_CACHED_PIPELINE_STATE {
+        pCachedBlob: b.as_ptr().cast(),
+        CachedBlobSizeInBytes: b.len(),
+    })
 }
 
 /// A graphics pipeline enabling the depth bounds test: `D3D12_GRAPHICS_PIPELINE_STATE_DESC`

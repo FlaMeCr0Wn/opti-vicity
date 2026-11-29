@@ -2090,6 +2090,66 @@ fn land_echo() -> bool {
 /// bytes a landing was noted in that were the title's too.
 pub(crate) static ECHO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// (`VICTORY_TAKE_SAME`: 0 off, the default; 1 on; `all`; `verify`) A refresh
+/// of a copy in the card's memory takes the 64 KiB pages written since it last
+/// took them, whole, and sends them up whole: by the lock meter (run meter,
+/// bench save) some 11 MB a frame of them are GPU-only pages whose bytes are
+/// all the CPU's side holds already, and of the rest about half the 4 KiB
+/// parts are unchanged. Here, of a page the copy held before, title memory is
+/// read and compared with the CPU's side 4 KiB at a time, as [`land_echo`]
+/// does for landed pages: a part that is the same is left, nothing of it goes
+/// up; a part that is not goes up whole, as before.
+///
+/// What it rests on: outside ranges shaders may be writing, the CPU's side
+/// holds what the card's does ([`send_changed`]). `1` compares only copies
+/// no shader was ever declared to write and none stores in undeclared: there
+/// the card cannot hold anything else. `all` compares every copy: where a
+/// shader wrote the card's side and the title wrote back the value the CPU's
+/// side holds (a counter set to 0 again), the shader's stays, the hazard
+/// that took `VICTORY_SEND_CHANGED` off; for measuring. `verify` sends as
+/// before and counts.
+fn take_same() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = match std::env::var("VICTORY_TAKE_SAME").as_deref().map(str::trim) {
+            Ok("1") => 1,
+            Ok("all") => 2,
+            Ok("verify") => 3,
+            _ => 0,
+        };
+        if mode != 0 {
+            tracing::info!(
+                "VICTORY_TAKE_SAME={}: pages a copy in the card's memory held before are compared 4 KiB at a time and only the parts that changed go up",
+                ["0", "1", "all", "verify"][mode as usize]
+            );
+        }
+        mode
+    })
+}
+
+/// [`take_same`], since its last line: bytes compared and bytes the same, of
+/// copies no shader writes (0, 1) and of the others (2, 3).
+static SAME: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// [`SAME`] as a line every 5 s.
+fn same_line() {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+    let last = LAST.load(Ordering::Relaxed);
+    if now < last + 5 || LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let s = [0, 1, 2, 3].map(|i| SAME[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / (now - last).max(1) as f64);
+    tracing::info!(
+        "take same (VICTORY_TAKE_SAME) per second: copies no shader writes {:.1} MB compared, {:.1} MB the same; others {:.1} MB compared, {:.1} MB the same",
+        s[0],
+        s[1],
+        s[2],
+        s[3]
+    );
+}
+
 /// Title memory the title asked for write-combined (the console's 0x400
 /// protection bit), as `[start, end)` ([`title_memory_write_combined`]).
 static WRITE_COMBINED: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
@@ -4877,6 +4937,10 @@ impl Shadow {
             if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
                 return self.take_landed(from, to);
             }
+            let mode = take_same();
+            if known && mode != 0 && self.card.is_some() {
+                return self.take_compared(from, to, mode);
+            }
             return self.copy(from, to);
         };
         let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
@@ -4913,6 +4977,64 @@ impl Shadow {
                 at += n;
             }
         });
+        to - from
+    }
+
+    /// [`Shadow::take`] of `[from, to)`, which the copy held before, by
+    /// [`take_same`] `mode`: title memory is compared with the CPU's side 4 KiB
+    /// at a time, and the runs of parts that differ (all, unless the mode
+    /// leaves the same ones) are copied and go up.
+    fn take_compared(&self, from: usize, to: usize, mode: u8) -> usize {
+        thread_local! {
+            static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+        let (from, to) = (from.max(start), to.min(end));
+        if from >= to {
+            return 0;
+        }
+        let quiet = !self.written.load(Ordering::Relaxed) && !self.changes_only.load(Ordering::Relaxed);
+        let leave = match mode {
+            1 => quiet,
+            2 => true,
+            _ => false,
+        };
+        let k = if quiet { 0 } else { 2 };
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        TITLE.with_borrow_mut(|title| {
+            let mut at = from;
+            while at < to {
+                let stop = ((at / PAGE + 1) * PAGE).min(to);
+                title.resize(stop - at, 0);
+                // (Pages that are not there read as zeros.)
+                crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, stop - at, false);
+                let mut a = at;
+                while a < stop {
+                    let next = ((a / KERNEL_PAGE + 1) * KERNEL_PAGE).min(stop);
+                    // SAFETY: inside the mapping of the copy's CPU side, which
+                    // nothing else writes there: no shader's range holds it,
+                    // and the parts of a refresh lie apart.
+                    let held = unsafe { std::slice::from_raw_parts(self.data.add(a - start).cast_const(), next - a) };
+                    let same = title[a - at..next - at] == *held;
+                    SAME[k].fetch_add((next - a) as u64, Ordering::Relaxed);
+                    if same {
+                        SAME[k + 1].fetch_add((next - a) as u64, Ordering::Relaxed);
+                    }
+                    if !(same && leave) {
+                        match runs.last_mut() {
+                            Some(last) if last.1 == a => last.1 = next,
+                            _ => runs.push((a, next)),
+                        }
+                    }
+                    a = next;
+                }
+                at = stop;
+            }
+        });
+        for (a, b) in runs {
+            self.copy(a, b);
+        }
+        same_line();
         to - from
     }
 

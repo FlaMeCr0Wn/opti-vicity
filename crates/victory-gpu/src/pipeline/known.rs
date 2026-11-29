@@ -202,10 +202,22 @@ pub fn keys(dir: &Path) -> Vec<String> {
 pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
     h.update(&crate::shader_cache::translation());
+    // Pipelines made before the pack (`pack`) are to be made again: the
+    // driver's cache no longer has most of them, and the pack none.
+    h.update(b"pipeline pack 1");
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
     }
     h.finalize().to_hex()[..16].to_owned()
+}
+
+/// What [`merge_pack`] did.
+pub use super::pack::Merged as PackMerged;
+
+/// Joins the parts the `warm` processes kept under `dir` into the pack of
+/// prepared pipelines, made under `fingerprint` ([`fingerprint`]).
+pub fn merge_pack(dir: &Path, fingerprint: &str) -> std::io::Result<PackMerged> {
+    super::pack::merge(dir, fingerprint)
 }
 
 /// The translations of earlier runs are in `dir` (the pipeline library is
@@ -215,10 +227,12 @@ pub fn use_translations(dir: PathBuf) {
 }
 
 /// Makes the host pipelines of those of `which` (numbers in the file) and
-/// lets each go again: the driver's cache on disk keeps them. `each` is told
+/// lets each go again: the pack under `dir` keeps their blobs (`pack`; this
+/// process's part), the driver's cache on disk as much as it keeps. `each` is told
 /// the number before, and what came of it after: milliseconds and whether
 /// there is one.
 pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
+    super::pack::record_to(dir);
     let mut places = HashMap::new();
     walk_shaders(dir, |stage, hash, at, len| drop(places.insert(hash, (stage, at, len))));
     let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else { return };

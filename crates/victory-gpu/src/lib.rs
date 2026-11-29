@@ -127,6 +127,7 @@ mod watch;
 pub mod loadmeter; // (coder G) VICTORY_LOAD_READ_METER
 #[cfg(windows)]
 pub mod pagekinds; // (coder G) VICTORY_PAGE_KINDS (F24/F25)
+pub mod lazyview; // VICTORY_LAZY_GPU_VIEW: the GPU view kept unmapped until touched
 #[cfg(windows)]
 mod texback;
 // (Fox port C2) F11 texture detail meter (VICTORY_TEXTURE_DETAIL, off by default).

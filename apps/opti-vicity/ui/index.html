@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opti vicity</title>
+<style>
+  :root{
+    --ink:#fff6fb; --ink2:rgba(255,240,250,.74); --ink3:rgba(255,240,250,.52);
+    --glass:rgba(28,14,48,.48); --glass2:rgba(28,14,48,.74); --line:rgba(255,255,255,.15);
+    --sun1:#ffd36e; --sun2:#ff5fa2; --ok:#5eead4; --warn:#ffcf5c; --err:#ff7a8a; --r:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#1a0b2e;color:var(--ink);
+    font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none}
+  button,select,input{font:inherit}
+  /* {{BG}}: the person's own picture (background.jpg/png/webp beside the
+     launcher or in %LOCALAPPDATA%\opti-vicity), or nothing: the gradient. */
+  .win{position:fixed;inset:0;background:{{BG}} linear-gradient(180deg,#5a3ea6 0,#a24f9c 42%,#f0907e 70%,#3a1a5c 100%)}
+  .win::before{content:"";position:absolute;inset:0;pointer-events:none;
+    background:linear-gradient(180deg,rgba(20,8,40,.45) 0,rgba(20,8,40,0) 20%,rgba(20,8,40,0) 44%,rgba(16,6,32,.8) 76%,rgba(12,4,26,.96) 100%)}
+  :focus-visible{outline:2px solid var(--sun1);outline-offset:2px}
+
+  .rail{position:absolute;left:14px;top:14px;bottom:16px;width:52px;display:flex;flex-direction:column;gap:6px;z-index:5}
+  .rail button{width:52px;height:52px;border-radius:12px;border:1px solid transparent;background:var(--glass);
+    backdrop-filter:blur(10px);color:var(--ink2);cursor:pointer;display:grid;place-items:center;position:relative}
+  .rail button:hover{color:var(--ink);border-color:var(--line)}
+  .rail button.on{color:var(--ink);border-color:rgba(255,255,255,.3);background:var(--glass2)}
+  .rail .grow{flex:1}
+  .dot{position:absolute;top:7px;right:7px;width:9px;height:9px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px #2a1240}
+  .tip{position:absolute;left:62px;white-space:nowrap;background:#12061f;padding:4px 8px;border-radius:6px;font-size:12px;opacity:0;pointer-events:none;transition:.15s}
+  .rail button:hover .tip{opacity:1}
+  .ver{position:absolute;right:16px;top:10px;font-size:11px;color:var(--ink3);z-index:5}
+
+  .hero{position:absolute;left:0;right:0;top:4%;display:flex;flex-direction:column;align-items:center;z-index:2;pointer-events:none}
+  .hero > svg{width:min(560px,62vw);filter:drop-shadow(0 6px 30px rgba(40,0,60,.55))}
+  .tag{margin-top:-4px;font-size:12px;letter-spacing:.34em;text-transform:uppercase;color:var(--ink2)}
+
+  .dock{position:absolute;left:84px;right:22px;bottom:34px;z-index:3;display:grid;grid-template-columns:1fr;gap:12px}
+  /* The PC, small and see-through, top right. */
+  .side{position:absolute;right:22px;top:34px;z-index:4;width:236px;display:flex;flex-direction:column;gap:8px}
+  .info{padding:10px 13px;border-radius:12px;
+    background:rgba(24,8,44,.32);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.12)}
+  .info .k{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3)}
+  .info .v{font-size:14px;font-weight:650;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .info .s{font-size:11px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* Under it, the RAM in use; amber, with what to close, when too little is free. */
+  .ram .bar{height:4px;border-radius:999px;background:rgba(255,255,255,.12);margin:6px 0 2px;overflow:hidden}
+  .ram .bar i{display:block;height:100%;border-radius:999px;background:var(--ok)}
+  .ram.warn{border-color:rgba(255,207,92,.45)}
+  .ram.warn .bar i{background:var(--warn)}
+  .ram .w{font-size:11px;line-height:1.35;color:var(--warn);margin-top:4px}
+  .ram .w:empty{display:none}
+  .ram .w b{color:var(--ink);font-weight:650}
+  @media (max-width:860px){.side{display:none}}
+  .act{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:4px}
+  /* Play on top, wide; under it the console toggle (left) and Prepare (right). */
+  .btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:min(420px,90%)}
+  .btns .play{grid-column:1/-1;width:100%;height:64px;font-size:20px}
+  .btns > .btn:not(.play){width:100%}
+  .console{display:grid;grid-template-columns:1fr 1fr;height:44px;padding:3px;border-radius:12px;border:1px solid var(--line);
+    background:var(--glass);backdrop-filter:blur(10px);position:relative}
+  .console::before{content:"";position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:9px;
+    background:linear-gradient(90deg,rgba(255,211,110,.32),rgba(255,95,162,.32));border:1px solid rgba(255,255,255,.28);transition:transform .2s}
+  .console.x::before{transform:translateX(100%)}
+  .console button{position:relative;border:0;background:none;color:var(--ink2);font-weight:600;font-size:13px;cursor:pointer;border-radius:9px;white-space:nowrap}
+  .console button.on{color:var(--ink)}
+  .console button:disabled{cursor:default;opacity:.55}
+  /* Shader progress, as wide as Play below it: one gradient over the whole
+     track (violet at 0 %, pink in the middle, orange at 100 %), shown up to
+     the progress, with light running over the filled part. */
+  .meter{width:min(420px,90%)}
+  .mtop{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:12px;color:var(--ink2);margin-bottom:6px;min-height:16px}
+  .mtop span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mtop span b{color:var(--ink);font-weight:650}
+  .mtop span .link{font-size:12px;margin-left:4px}
+  .mtop > b{font-variant-numeric:tabular-nums;font-weight:700;color:#ff6f8f}
+  .mtop > b.ok{color:var(--ok)}
+  .track{position:relative;height:12px;border-radius:999px;background:rgba(22,20,34,.78);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);overflow:hidden}
+  .track i{position:absolute;inset:0;border-radius:999px;overflow:hidden;
+    background:linear-gradient(90deg,#7a5cff 0%,#c9b7f8 9%,#a650d8 20%,#c34aac 38%,#ff3c7d 55%,#ff5a6b 80%,#ff8148 100%);
+    clip-path:inset(0 calc(100% - max(var(--p,0%),12px)) 0 0 round 999px);transition:clip-path .7s cubic-bezier(.2,.8,.2,1)}
+  .track i::after{content:"";position:absolute;inset:0;
+    background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.5) 50%,transparent 70%) no-repeat;
+    background-size:40% 100%;animation:shine 2.2s ease-in-out infinite}
+  @keyframes shine{from{background-position:-60% 0}to{background-position:160% 0}}
+  .track.full i::after{animation-duration:3.6s;opacity:.6}
+  .track.indet i{transition:none;animation:roam 1.6s ease-in-out infinite alternate}
+  @keyframes roam{from{clip-path:inset(0 72% 0 0 round 999px)}to{clip-path:inset(0 0 0 72% round 999px)}}
+  .track[hidden]{display:none}
+  /* A count inside the bar (preparing): a little taller to hold it. */
+  .track.count{height:20px}
+  .track em{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-style:normal;
+    font-size:11px;font-weight:700;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:#fff;
+    text-shadow:0 1px 2px rgba(0,0,0,.65);pointer-events:none}
+  .track em:empty{display:none}
+  .dotc{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  .dotc.err{background:var(--err)} .dotc.warn{background:var(--warn)} .dotc.ok{background:var(--ok)}
+  @media (prefers-reduced-motion:reduce){.track i::after{animation:none}.track.indet i{animation:none;clip-path:inset(0 50% 0 0 round 999px)}}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;margin-right:6px}
+  .pill.ok{background:rgba(94,234,212,.14);color:var(--ok)} .pill.warn{background:rgba(255,207,92,.16);color:var(--warn)}
+  .pill.err{background:rgba(255,122,138,.16);color:var(--err)} .pill.muted{background:rgba(255,255,255,.1);color:var(--ink2)}
+  .btn{border:1px solid var(--line);background:var(--glass);backdrop-filter:blur(10px);color:var(--ink);
+    height:44px;padding:0 18px;border-radius:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .btn:hover:not(:disabled){background:var(--glass2)}
+  .btn:disabled{opacity:.45;cursor:default}
+  .btn.sm{height:34px;padding:0 12px;font-size:13px}
+  .btn.danger{border-color:rgba(255,122,138,.5);color:#ffd0d6}
+  .play{height:56px;min-width:220px;padding:0 40px;border:0;font-size:18px;letter-spacing:.06em;color:#2a0b2e;
+    background:linear-gradient(90deg,var(--sun1),#ff9a7a 45%,var(--sun2));box-shadow:0 8px 28px rgba(255,95,162,.42)}
+  .play:hover:not(:disabled){filter:brightness(1.06);background:linear-gradient(90deg,var(--sun1),#ff9a7a 45%,var(--sun2))}
+  .play.sm{height:40px;min-width:0;padding:0 22px;font-size:14px;letter-spacing:.02em}
+  select{height:44px;border-radius:12px;border:1px solid var(--line);background:var(--glass);color:var(--ink);padding:0 12px;backdrop-filter:blur(10px)}
+  select.sm{height:36px;border-radius:10px}
+  select option{background:#24103c}
+  .status{font-size:12px;min-height:18px;text-align:center}
+  .status.ok{color:var(--ok)} .status.warn{color:var(--warn)} .status.err{color:var(--err)} .status.muted{color:var(--ink2)}
+
+  .link{background:none;border:0;color:var(--sun1);font-size:12px;cursor:pointer;padding:0}
+  .link:hover{text-decoration:underline}
+
+  .sheet{position:absolute;inset:0;z-index:8;display:none;background:rgba(14,6,28,.84);backdrop-filter:blur(18px)}
+  .sheet.on{display:grid;grid-template-columns:220px 1fr}
+  .nav{padding:18px 12px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+  .nav h2{font-size:17px;margin:2px 0 14px 8px}
+  .nav button{text-align:left;padding:9px 10px;border-radius:9px;border:0;background:none;color:var(--ink2);cursor:pointer;display:flex;align-items:center;gap:8px}
+  .nav button.on,.nav button:hover{background:rgba(255,255,255,.08);color:var(--ink)}
+  .nav .grow{flex:1}
+  .nav .saved{font-size:11px;color:var(--ink3);padding:0 10px 8px}
+  .ndot{width:7px;height:7px;border-radius:50%;background:var(--warn)}
+  /* Controls: beside the rail, over the home screen. */
+  .ctl{position:absolute;left:80px;right:0;top:0;bottom:0;z-index:6;display:none;padding:26px 28px 22px;overflow:auto;background:rgba(14,6,28,.86);backdrop-filter:blur(18px)}
+  .ctl.on{display:block}
+  .ctl .head{display:flex;align-items:flex-start;gap:12px;max-width:1000px}
+  .ctl h2{margin:0;font-size:24px} .ctl .head p{margin:4px 0 0;color:var(--ink2);font-size:13px}
+  .ctl .head .btn{margin-left:auto}
+  .ctl h3{margin:20px 0 8px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);font-weight:600}
+  .keys{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:1000px}
+  .key{display:flex;align-items:center;gap:10px;min-height:46px;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.04)}
+  .key .lhs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .key .or{color:var(--ink3);font-size:12px}
+  .key .what{margin-left:auto;text-align:right;font-size:13px;color:var(--ink)}
+  .key .what small{display:block;color:var(--ink3);font-size:11px}
+  kbd{font:600 12px/1 Consolas,ui-monospace,monospace;padding:5px 8px;border-radius:7px;border:1px solid rgba(255,255,255,.22);border-bottom-width:2px;background:rgba(255,255,255,.07);color:var(--ink);white-space:nowrap}
+  kbd.m{border-color:rgba(255,211,110,.45);color:var(--sun1)}
+  .ctl .foot{max-width:1000px;margin-top:16px;font-size:12px;color:var(--ink2)}
+  @media (max-width:980px){.keys{grid-template-columns:1fr}}
+  .sec .kh{margin:22px 0 8px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);font-weight:600}
+  @media (max-width:1180px){.sec .keys{grid-template-columns:1fr}}
+  .pane{overflow:auto;padding:22px 30px 40px}
+  .pane h3{margin:0 0 4px;font-size:19px} .lead{color:var(--ink2);margin:0 0 14px}
+  .sec{display:none}.sec.on{display:block}
+  .row{display:flex;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+  .row .t{flex:1;min-width:0} .row .t b{display:block;font-weight:600} .row .t span{font-size:12px;color:var(--ink2);display:block;overflow-wrap:anywhere}
+  .rec{font-size:10px;font-weight:700;letter-spacing:.06em;color:#2a0b2e;background:var(--ok);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:1px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;flex-shrink:0}
+  .seg button{border:0;background:none;color:var(--ink2);padding:8px 12px;cursor:pointer}
+  .seg button.on{background:rgba(255,255,255,.16);color:var(--ink)}
+  .seg button:disabled{opacity:.4;cursor:default}
+  .sw{width:44px;height:24px;border-radius:12px;background:rgba(255,255,255,.2);position:relative;cursor:pointer;border:0;flex-shrink:0}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
+  .sw.on{background:var(--sun2)} .sw.on::after{left:23px}
+  .sw:disabled{opacity:.4}
+  .note{border:1px solid rgba(255,207,92,.35);background:rgba(255,207,92,.08);border-radius:12px;padding:12px 14px;margin:14px 0;font-size:13px;color:var(--ink2)}
+  .note b{color:var(--warn)}
+  .note ol{margin:6px 0 8px 18px;padding:0}
+
+  .modal{position:absolute;inset:0;z-index:10;display:none;place-items:center;background:rgba(8,2,18,.62)}
+  .modal.on{display:grid}
+  .dlg{width:min(520px,92%);max-height:90%;overflow:auto;background:#1c0c33;border:1px solid var(--line);border-radius:16px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .dlg h3{margin:0 0 6px;font-size:19px} .dlg p{color:var(--ink2);margin:0 0 14px;white-space:pre-line}
+  .dlg .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+  .opt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px;cursor:pointer}
+  .opt.on{border-color:var(--sun2);background:rgba(255,95,162,.1)}
+  .opt small{display:block;color:var(--ink2)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px;margin:0 0 14px;padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+  .kv .k{color:var(--ink2)} .kv .path{font-family:Consolas,monospace;font-size:12px;word-break:break-all}
+  .sact{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.04);color:var(--ink);margin-bottom:8px;cursor:pointer;font:inherit}
+  .sact:hover:not(:disabled){border-color:var(--sun2);background:rgba(255,95,162,.08)}
+  .sact:disabled{opacity:.5;cursor:default}
+  .sact svg{flex:none;color:var(--sun1)} .sact b{font-size:14px} .sact small{display:block;color:var(--ink2);font-size:12px;margin-top:2px}
+  .chk{font-size:12px;color:var(--ink2);display:flex;gap:6px;align-items:center}
+  .chk[hidden]{display:none}
+  .drop{position:absolute;inset:0;z-index:20;display:none;place-items:center;background:rgba(8,2,18,.7);pointer-events:none}
+  .drop.on{display:grid}
+  .drop div{display:flex;flex-direction:column;align-items:center;gap:10px;padding:34px 48px;border:2px dashed var(--sun1);border-radius:20px;background:rgba(255,211,110,.07);text-align:center}
+  .drop svg{color:var(--sun1)} .drop b{font-size:18px} .drop small{color:var(--ink2);font-size:13px}
+  .drop.no div{border-color:var(--err);background:rgba(255,122,138,.08)} .drop.no svg{color:var(--err)}
+</style>
+</head>
+<body>
+<div class="win">
+  <span class="ver" id="ver"></span>
+  <nav class="rail" aria-label="Seções">
+    <button id="ctlBtn" aria-label="Controles" onclick="toggleControls()"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 6.5h10a4.5 4.5 0 0 1 4.4 3.6l1 5.4a2.7 2.7 0 0 1-4.6 2.4L15.6 16H8.4l-2.2 1.9a2.7 2.7 0 0 1-4.6-2.4l1-5.4A4.5 4.5 0 0 1 7 6.5z"/><path d="M7.5 9.6v3.4M5.8 11.3h3.4"/><circle cx="15.6" cy="10.4" r=".6" fill="currentColor"/><circle cx="17.6" cy="12.4" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Controls">Controles</span></button>
+    <button aria-label="Save" onclick="openSaves()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg><span class="tip" data-en="Game save">Save do jogo</span></button>
+    <button aria-label="Logs" onclick="send('logs')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="tip" data-en="Logs and diagnostics">Logs e diagnóstico</span></button>
+    <span class="grow"></span>
+    <button aria-label="Ajustes" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Ajustes</span></button>
+  </nav>
+
+  <div class="hero">
+    <!-- The official logo, docs/brand/opti-vicity-logo.svg (put in by web.rs). -->
+    {{LOGO}}
+    <div class="tag" data-en="Xbox Series port for PC">port de Xbox Series para PC</div>
+  </div>
+
+  <div class="dock">
+    <div class="act">
+      <div class="meter">
+        <div class="mtop"><span id="mTxt"></span><b id="mPct"></b></div>
+        <div class="track" id="mTrack"><i></i><em id="mIn"></em></div>
+      </div>
+      <div class="btns">
+        <button class="btn play" id="playBtn" onclick="play()">▶ <span id="playTxt">JOGAR</span></button>
+        <div class="console" id="mode" role="radiogroup" aria-label="Versão do console">
+          <button role="radio" data-v="0" title="Mais leve" data-en-title="Lighter">Series S</button>
+          <button role="radio" data-v="1" title="Mais nítido, usa mais memória" data-en-title="Sharper, uses more memory">Series X</button>
+        </div>
+        <button class="btn" id="prepBtn" onclick="prepBtn()"></button>
+      </div>
+      <div class="status" id="status"></div>
+    </div>
+  </div>
+
+  <div class="side">
+    <aside class="info">
+      <div class="k" data-en="Your PC">Seu PC</div><div class="v" id="cPcV">…</div><div class="s" id="cPcS"></div>
+    </aside>
+    <aside class="info ram" id="ram" hidden>
+      <div class="k" data-en="RAM in use">RAM em uso</div><div class="v" id="ramV"></div>
+      <div class="bar"><i id="ramBar"></i></div><div class="w" id="ramW"></div>
+    </aside>
+  </div>
+
+  <div class="ctl" id="controls">
+    <div class="head">
+      <div><h2 data-en="Controls">Controles</h2>
+        <p data-en="Keyboard and mouse while the game runs. A connected controller works too. The game window does not take focus on its own: click the picture first.">Teclado e mouse com o jogo aberto. Um controle conectado também funciona. A janela do jogo não pega o foco sozinha: clique na imagem primeiro.</p></div>
+      <button class="btn sm" onclick="toggleControls(false)" data-en="Close">Fechar</button>
+    </div>
+    <h3 data-en="In the game">No jogo</h3>
+    <div class="keys" id="keysGame"></div>
+    <h3 data-en="opti vicity keys">Atalhos do opti vicity</h3>
+    <div class="keys" id="keysOpti"></div>
+    <div class="foot"><span data-en="Mouse speed:">Velocidade do mouse:</span> <button class="link" onclick="toggleControls(false); openSheet('c')" data-en="Settings → Controls">Ajustes → Controles</button></div>
+  </div>
+
+  <div class="sheet" id="sheet">
+    <div class="nav">
+      <h2 data-en="Settings">Ajustes</h2>
+      <button data-s="g" class="on" data-en="General">Geral</button>
+      <button data-s="v" data-en="Graphics">Gráficos</button>
+      <button data-s="sh"><span data-en="Shaders">Shaders</span><span class="ndot" id="navDot" hidden></span></button>
+      <button data-s="c" data-en="Controls">Controles</button>
+      <button data-s="d" data-en="Diagnostics">Diagnóstico</button>
+      <span class="grow"></span>
+      <div class="saved" data-en="Changes are saved at once.">As mudanças são salvas na hora.</div>
+      <button onclick="closeSheet()" data-en="← Back">← Voltar</button>
+    </div>
+    <div class="pane">
+      <div class="sec on" id="s-g"><h3 data-en="General">Geral</h3><p class="lead" data-en="What the game needs to start.">O básico para o jogo abrir.</p>
+        <div class="row"><div class="t"><b data-en="Game folder">Pasta do jogo</b><span id="gPath"></span></div>
+          <button class="btn sm" onclick="send('showgame')" data-en="Show">Mostrar</button><button class="btn sm" onclick="send('browse')" data-en="Change…">Trocar…</button></div>
+        <div class="row"><div class="t"><b data-en="Console version">Versão do console</b><span data-en="Series S is lighter; Series X renders sharper and uses more memory">Series S é mais leve; Series X é mais nítido e usa mais memória</span></div>
+          <div class="seg" data-set="series_x"><button data-v="0">Series S <span class="rec" data-en="REC.">REC.</span></button><button data-v="1">Series X</button></div></div>
+        <div class="row"><div class="t"><b data-en="Graphics card memory">Memória da placa de vídeo</b><span data-en="12 GB or more: full textures. 8 GB: one texture level down, so it fits">12 GB ou mais: texturas completas. 8 GB: desce um nível de textura para caber</span></div>
+          <div class="seg" data-set="small_card"><button data-v="0">12 GB+</button><button data-v="1">8 GB</button></div></div>
+      </div>
+      <div class="sec" id="s-v"><h3 data-en="Graphics">Gráficos</h3><p class="lead" data-en="Upscaling and frame generation. F1 in the game changes them too.">Upscaler e geração de quadros. No jogo, o F1 também muda estas opções.</p>
+        <div class="row"><div class="t"><b>Upscaler</b><span data-en="The game's FSR takes Quality only; AMD FSR 3.1 and DLSS take every scale">O FSR do jogo só aceita Qualidade; AMD FSR 3.1 e DLSS aceitam todas as escalas</span></div>
+          <div class="seg" data-set="upscaler"><button data-v="game" data-en="The game's">Do jogo</button><button data-v="fsr">FSR 3.1</button><button data-v="dlss">DLSS</button></div></div>
+        <div class="row"><div class="t"><b data-en="DLSS files">Arquivos do DLSS</b><span id="dlssS"></span></div><button class="btn sm" id="dlssBtn" onclick="send('nvidia')"></button></div>
+        <div class="row"><div class="t"><b data-en="Render scale">Escala de renderização</b><span data-en="Lower = faster and softer">Menor = mais rápido e menos nítido</span></div>
+          <select class="sm" data-set="render_scale">
+            <option value="quality" data-en="Quality (67%)">Qualidade (67%)</option><option value="balanced" data-en="Balanced (59%)">Equilibrado (59%)</option>
+            <option value="performance" data-en="Performance (50%)">Desempenho (50%)</option><option value="ultraperformance" data-en="Ultra performance (33%)">Ultra desempenho (33%)</option></select></div>
+        <div class="row"><div class="t"><b data-en="Frame generation">Geração de quadros</b><span data-en="Doubles the frames on screen; needs about 30 real fps to feel smooth">Dobra os quadros na tela; precisa de uns 30 fps reais para ficar suave</span></div>
+          <select class="sm" data-set="framegen">
+            <option value="0" data-en="Off">Desligada</option><option value="amd" data-en="AMD FSR 3 (2x, any card)">AMD FSR 3 (2x, qualquer placa)</option>
+            <option value="2">DLSS 2x (RTX 40/50)</option><option value="3">DLSS 3x (RTX 50)</option><option value="4">DLSS 4x (RTX 50)</option><option value="5">DLSS 5x (RTX 50)</option><option value="6">DLSS 6x (RTX 50)</option></select></div>
+        <div class="row"><div class="t"><b data-en="Performance panel (F10)">Painel de desempenho (F10)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
+          <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
+      </div>
+      <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="Preparing before playing avoids the long stalls the first time you reach each area.">Preparar antes de jogar evita os travamentos longos na primeira vez em cada área.</p>
+        <div class="row"><div class="t"><b data-en="Status">Estado</b><span id="shStatus"></span></div><button class="btn sm" id="shBtn" onclick="prepBtn()"></button></div>
+        <div class="row"><div class="t"><b data-en="Warn before playing unprepared">Avisar antes de jogar sem preparar</b><span data-en="Asks whether to prepare first when many shaders are missing">Pergunta se quer preparar antes quando faltam muitos shaders</span></div>
+          <button class="sw" id="askSw" onclick="send(S&&S.noask?'ask|1':'ask|0')" aria-label="Avisar"></button></div>
+        <div class="row"><div class="t"><b data-en="Clean test">Teste limpo</b><span id="cleanS" data-en="Deletes the translated shaders and the prepared pipelines, so everything is made from scratch, as the first time. The list of what the game creates stays, for Prepare. The save is not touched.">Apaga os shaders traduzidos e os pipelines preparados, para tudo ser feito do zero, como na primeira vez. A lista do que o jogo cria fica, para o Preparar. O save não é tocado.</span></div>
+          <button class="btn sm danger" id="cleanBtn" onclick="openClean()" data-en="Clear…">Limpar…</button></div>
+        <div class="note" id="nvNote" hidden></div>
+      </div>
+      <div class="sec" id="s-c"><h3 data-en="Controls">Controles</h3><p class="lead" data-en="Mouse and keyboard, or a controller.">Mouse e teclado, ou controle.</p>
+        <div class="row"><div class="t"><b data-en="Mouse speed">Velocidade do mouse</b><span data-en="Off: controller only">Desligado: só controle</span></div>
+          <select class="sm" data-set="mouse">
+            <option value="0" data-en="Off">Desligado</option><option value="0.5">0,5</option><option value="0.75">0,75</option>
+            <option value="1" data-en="1 (default)">1 (padrão)</option><option value="1.25">1,25</option><option value="1.5">1,5</option><option value="2">2</option></select></div>
+        <h3 class="kh" data-en="Keyboard and mouse">Teclado e mouse</h3><div class="keys" id="keysSetGame"></div>
+        <h3 class="kh" data-en="opti vicity keys">Atalhos do opti vicity</h3><div class="keys" id="keysSetOpti"></div>
+      </div>
+      <div class="sec" id="s-d"><h3 data-en="Diagnostics">Diagnóstico</h3><p class="lead" data-en="To measure stalls and report problems.">Para medir travamentos e reportar problemas.</p>
+        <div class="row"><div class="t"><b data-en="Diagnostic mode">Modo diagnóstico</b><span data-en="Detailed log, every long frame, memory and disk each second. F8 in the game marks a moment.">Log detalhado, cada frame longo, memória e disco a cada segundo. F8 no jogo marca um momento.</span></div>
+          <button class="sw" data-set="diagnostic" aria-label="Diagnóstico"></button></div>
+        <div class="row"><div class="t"><b data-en="Logs folder">Pasta de logs</b><span>%LOCALAPPDATA%\opti-vicity\logs</span></div><button class="btn sm" onclick="send('logs')" data-en="Open">Abrir</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="warm"><div class="dlg">
+    <h3 data-en="Prepare shaders first?">Preparar os shaders antes?</h3>
+    <p id="warmTxt"></p>
+    <div class="opt on" data-w="prep"><input type="radio" name="w" checked tabindex="-1"><div><b data-en="Prepare everything · recommended">Preparar tudo · recomendado</b><small id="warmPrepS"></small></div></div>
+    <div class="opt" data-w="play"><input type="radio" name="w" tabindex="-1"><div><b data-en="Play anyway">Jogar assim mesmo</b><small data-en="Some things may not show correctly, and the game can stall up to 2 s the first time in each area.">Algumas coisas podem não aparecer corretamente, e o jogo pode travar até 2 s na primeira vez em cada área.</small></div></div>
+    <div class="note" id="warmNv" hidden></div>
+    <label class="chk"><input type="checkbox" id="warmNoAsk"> <span data-en="Don't ask again">Não perguntar de novo</span></label>
+    <div class="acts"><button class="btn" onclick="closeModal('warm')" data-en="Cancel">Cancelar</button><button class="btn play sm" onclick="warmGo()" data-en="Continue">Continuar</button></div>
+  </div></div>
+
+  <div class="modal" id="saves"><div class="dlg">
+    <h3 data-en="Game save">Save do jogo</h3>
+    <p data-en="The saves live in a folder of opti vicity's own: other VIctory builds never touch them.">Os saves ficam numa pasta só do opti vicity: outras versões do VIctory não mexem neles.</p>
+    <div class="kv"><span class="k" data-en="Folder">Pasta</span><span class="path" id="svPath">—</span><span class="k" data-en="Last save">Último save</span><span id="svLast">—</span></div>
+    <div class="note" id="svWait" hidden></div>
+    <button class="sact" id="svOpen" onclick="send('saveopen')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span><b data-en="Open the save folder">Abrir pasta do save</b><small data-en="To copy it, back it up or put files in by hand (with the game closed)">Para copiar, fazer backup ou colocar arquivos à mão (com o jogo fechado)</small></span></button>
+    <button class="sact" id="svImport" onclick="send('saveimport')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span><b id="svImpT" data-en="Import a save (.zip, .rar, .7z)">Importar save (.zip, .rar, .7z)</b><small id="svImpS" data-en="Or drop the file on the window · the current save goes to save-backups first">Ou arraste o arquivo para a janela · o save atual vai para save-backups antes</small></span></button>
+    <button class="sact" id="svFresh" onclick="$('fresh').classList.add('on')"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg><span><b data-en="Start a new game">Começar do zero</b><small data-en="A new game from the beginning · the current save goes to save-backups, the game's options stay">Um jogo novo desde o início · o save atual vai para save-backups, as opções do jogo ficam</small></span></button>
+    <div class="acts"><button class="btn sm" onclick="send('savebackups')" data-en="See backups">Ver backups</button><span style="flex:1"></span><button class="btn play sm" onclick="closeModal('saves')" data-en="Close">Fechar</button></div>
+  </div></div>
+
+  <div class="drop" id="drop"><div>
+    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg>
+    <b id="dropT"></b><small id="dropS"></small>
+  </div></div>
+
+  <div class="modal" id="clean"><div class="dlg">
+    <h3 data-en="Clear the shaders for a clean test?">Limpar os shaders para um teste limpo?</h3>
+    <p id="cleanP"></p>
+    <label class="chk" id="cleanNvRow"><input type="checkbox" id="cleanNv"> <span id="cleanNvT"></span></label>
+    <div class="acts"><button class="btn sm" onclick="closeModal('clean')" data-en="Cancel">Cancelar</button><button class="btn sm danger" onclick="clean()" data-en="Delete">Apagar</button></div>
+  </div></div>
+
+  <div class="modal" id="fresh"><div class="dlg">
+    <h3 data-en="Start a new game?">Começar um jogo novo?</h3>
+    <p data-en="The next time you play, the game starts from the beginning.&#10;&#10;Your progress is not deleted: it is kept in save-backups (the See backups button). The game's options (controls, sound, picture) stay as they are.">Na próxima vez que jogar, o jogo começa do início.
+
+Seu progresso não é apagado: fica guardado em save-backups (botão Ver backups). As opções do jogo (controles, som, imagem) continuam como estão.</p>
+    <div class="acts"><button class="btn sm" onclick="closeModal('fresh')" data-en="Cancel">Cancelar</button><button class="btn sm danger" onclick="closeModal('fresh'); send('savefresh')" data-en="Start over">Começar do zero</button></div>
+  </div></div>
+
+  <div class="modal" id="alert"><div class="dlg">
+    <h3 id="alertT"></h3><p id="alertP"></p>
+    <div class="acts"><button class="btn play sm" onclick="closeModal('alert')">OK</button></div>
+  </div></div>
+</div>
+<script>
+const host = window.chrome && chrome.webview;
+let S = null, EN = false, translated = false;
+const $ = id => document.getElementById(id);
+const L = (pt, en) => EN ? en : pt;
+function send(cmd){ if (host) host.postMessage(cmd); else demo(cmd); }
+function set(key, value){ send('set|' + key + '|' + value); }
+
+function gb(b){ return (b / 1073741824).toLocaleString(EN ? 'en' : 'pt-BR', {maximumFractionDigits: 1}) + ' GB'; }
+function num(n){ return n.toLocaleString(EN ? 'en' : 'pt-BR'); }
+function translate(){
+  if (translated || !EN) return; translated = true;
+  document.documentElement.lang = 'en';
+  document.querySelectorAll('[data-en]').forEach(e => e.textContent = e.dataset.en);
+  document.querySelectorAll('[data-en-title]').forEach(e => e.title = e.dataset.enTitle);
+}
+function ready(){ return S && S.engine && S.gameOk && S.busy === 'idle'; }
+function leftInfo(){
+  const sh = S && S.shaders; if (!sh || !sh.known) return null;
+  const done = sh.known - sh.left;
+  return {done, left: sh.left, known: sh.known, pct: Math.floor(done * 100 / sh.known)};
+}
+function minutes(left){ return Math.max(1, Math.round(left / 2500)); }
+
+function render(){
+  EN = S.lang === 'en'; translate();
+  $('ver').textContent = 'opti vicity · ' + S.build;
+  const li = leftInfo(), busy = S.busy, pc = S.pc;
+  renderMeter();
+  // buttons
+  $('playBtn').disabled = !ready();
+  $('playTxt').textContent = busy === 'running' ? L('JOGO ABERTO','RUNNING') : busy === 'preparing' && S.runAfter ? L('PREPARANDO…','PREPARING…') : L('JOGAR','PLAY');
+  $('mode').classList.toggle('x', S.cfg.series_x);
+  $('mode').querySelectorAll('button').forEach(b => {
+    const on = (b.dataset.v === '1') === S.cfg.series_x;
+    b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.disabled = busy !== 'idle';
+  });
+  const stopping = busy === 'preparing';
+  for (const b of [$('prepBtn'), $('shBtn')]) {
+    b.textContent = stopping ? L('Parar','Stop') : L('Preparar shaders','Prepare shaders');
+    b.classList.toggle('danger', stopping);
+    b.disabled = stopping ? false : !ready();
+  }
+  const need = li && li.left >= 1000;
+  $('railDot').hidden = $('navDot').hidden = !need;
+  // the PC card, top right (the game folder lives in Settings)
+  $('cPcV').textContent = pc.gpu ? pc.gpu.replace(/^NVIDIA |^AMD |^Intel\(R\) /, '') + (pc.vram ? ' · ' + Math.round(pc.vram / 1073741824) + ' GB' : '') : '—';
+  // "AMD Ryzen 7 5800X3D 8-Core Processor" -> "Ryzen 7 5800X3D"
+  const cpu = (pc.cpu || '').replace(/\((R|TM)\)/gi, '').replace(/^(AMD|Intel)\s+/i, '').replace(/^Core\s+/i, 'Core ')
+    .replace(/\s+\d+-Core.*$|\s+Processor.*$|\s+CPU.*$|\s+with Radeon.*$/i, '').replace(/\s+/g, ' ').trim();
+  $('cPcS').textContent = [cpu, `${pc.threads} threads`, `${Math.round(pc.ram / 1073741824)} GB RAM`].filter(Boolean).join(' · ');
+  $('cPcS').title = pc.cpu || '';
+  renderRam();
+  // settings
+  $('gPath').textContent = S.game || L('Nenhuma pasta escolhida','No folder chosen');
+  document.querySelectorAll('[data-set]').forEach(el => {
+    const v = S.cfg[el.dataset.set];
+    const sv = typeof v === 'boolean' ? (v ? '1' : '0') : String(v);
+    if (el.classList.contains('seg')) el.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b.dataset.v === sv); b.disabled = busy !== 'idle'; });
+    else if (el.classList.contains('sw')) { el.classList.toggle('on', !!v); el.disabled = busy !== 'idle'; }
+    else { el.value = sv; el.disabled = busy !== 'idle'; }
+  });
+  // The card's memory picks the recommended texture level (under 10 GB: the 8 GB one).
+  const vramRec = pc.vram ? (pc.vram < 10 * 1073741824 ? '1' : '0') : null;
+  document.querySelectorAll('.seg[data-set=small_card] button').forEach(b => {
+    b.querySelector('.rec')?.remove();
+    if (b.dataset.v === vramRec) b.insertAdjacentHTML('beforeend', ' <span class="rec">REC.</span>');
+  });
+  $('dlssS').textContent =S.dlss ? L('Instalados','Installed') : L('Não vêm com o opti-vicity: baixados do GitHub da NVIDIA (~70 MB, licença da NVIDIA)','They do not come with opti-vicity: fetched from NVIDIA\'s GitHub (~70 MB, NVIDIA\'s licence)');
+  $('dlssBtn').textContent = S.dlss ? L('Instalados','Installed') : L('Baixar','Get');
+  $('dlssBtn').disabled = S.dlss || busy !== 'idle';
+  $('shStatus').textContent = S.firstSession ? L('Nenhum shader anotado ainda: jogue uma vez e volte aqui.','No shaders written down yet: play once and come back.')
+    : li ? `${num(li.done)} ${L('de','of')} ${num(li.known)} ${L('prontos','ready')}` + (li.left >= 1000 ? ` · ~${minutes(li.left)} min ${L('para o resto','for the rest')}` : '') : (S.counting ? L('Contando…','Counting…') : '—');
+  $('askSw').classList.toggle('on', !S.noask);
+  $('cleanBtn').disabled = busy !== 'idle';
+  const nv = nvNote();
+  $('nvNote').hidden = !nv; $('nvNote').innerHTML = nv;
+}
+function nvNote(){
+  if (!S.nvidia) return '';
+  const size = S.dxcache ? ` ${L('Hoje ele ocupa','It takes')} ${gb(S.dxcache)}.` : '';
+  return `<b>${L('Placa NVIDIA: aumente o cache de shaders','NVIDIA card: raise the shader cache size')}</b><br>` +
+    L('Preparar tudo grava vários GB no cache do driver. Se o limite for pequeno, o driver apaga o que foi compilado e os travamentos voltam.','Preparing everything writes several GB to the driver\'s cache. If its limit is small the driver deletes what was compiled and the stalls come back.') + size +
+    `<ol><li>${L('Abra o Painel de Controle da NVIDIA','Open the NVIDIA Control Panel')}</li><li>${L('Gerenciar as configurações em 3D → Configurações globais','Manage 3D settings → Global settings')}</li><li>${L('Tamanho do cache do sombreador → <b>100 GB</b> ou <b>Ilimitado</b>','Shader Cache Size → <b>100 GB</b> or <b>Unlimited</b>')}</li></ol>` +
+    `<button class="btn sm" onclick="send('nvcp')">${L('Abrir Painel da NVIDIA','Open NVIDIA Control Panel')}</button>`;
+}
+// RAM in use, under the PC card (`{"t":"ram",...}` every few seconds); hidden
+// while the game runs. Amber, with the heaviest programs, when little is free.
+let R = null;
+function renderRam(){
+  const el = $('ram');
+  el.hidden = !R || !R.total || !!(S && S.busy === 'running');
+  if (el.hidden) return;
+  const used = R.total - R.avail, pct = Math.min(100, Math.round(used * 100 / R.total));
+  $('ramV').textContent = `${gb(used)} ${L('de','of')} ${gb(R.total)} · ${pct}%`;
+  $('ramBar').style.width = pct + '%';
+  el.classList.toggle('warn', !!R.warn);
+  const w = $('ramW');
+  w.replaceChildren();
+  if (!R.warn) return;
+  w.append(L(`Só ${gb(R.avail)} livres; o jogo pede uns ${gb(R.wanted)}. `,
+    `Only ${gb(R.avail)} free; the game wants about ${gb(R.wanted)}. `));
+  if (!R.top || !R.top.length) { w.append(L('Feche programas abertos para liberar RAM.', 'Close open programs to free RAM.')); return; }
+  w.append(L('Feche para liberar RAM: ', 'Close to free RAM: '));
+  R.top.forEach(([name, bytes], i) => {
+    const b = document.createElement('b');
+    b.textContent = name;
+    w.append(...(i ? [' · '] : []), b, ' ' + gb(bytes));
+  });
+}
+// The progress pill above Play. While preparing it follows the work (W,
+// from the phase and progress messages); otherwise the shaders ready.
+let W = null;
+function meter(text, pct, o = {}){
+  $('mTxt').innerHTML = text; $('mTxt').title = $('mTxt').textContent;
+  $('mPct').textContent = pct == null || o.indet ? '' : pct + '%';
+  $('mPct').className = o.ok ? 'ok' : '';
+  const t = $('mTrack');
+  t.hidden = !!o.hide; t.classList.toggle('indet', !!o.indet); t.classList.toggle('full', pct >= 100);
+  t.style.setProperty('--p', Math.max(0, Math.min(100, pct || 0)) + '%');
+  // A count inside the bar ("72.700 / 83.658"), the bar taller for it.
+  $('mIn').textContent = o.count || '';
+  t.classList.toggle('count', !!o.count);
+}
+// Disk the pack of prepared shaders takes, per pipeline known: a full Prepare
+// on an RTX 3080 Ti packed 59,867 of 83,658 (those with static samplers are
+// left out) in 770 MB, ~12.9 KB each; with all of them in, ~1.1 GB.
+const PACK_BYTES_EACH = 13 * 1024;
+function renderMeter(){
+  if (!S) return;
+  const li = leftInfo(), dot = c => `<span class="dotc ${c}"></span>`;
+  if (!S.engine) meter(dot('err') + L('victory.exe não encontrado: ele deve estar em bin\\ ao lado deste programa','victory.exe not found: it belongs in bin\\ beside this program'), null, {hide: true});
+  else if (!S.gameOk) meter(dot('warn') + L('Escolha a pasta do jogo','Choose the game folder') + `<button class="link" onclick="send('browse')">${L('Escolher…','Choose…')}</button>`, null, {hide: true});
+  else if (S.busy === 'preparing') meter(W ? W.text : L('Preparando…','Preparing…'), W && !W.indet ? W.pct : null, {indet: !W || W.indet, count: W && W.count});
+  else if (S.busy === 'running') meter(dot('ok') + L('Jogo aberto · F1: opções · F10: painel','Game running · F1: options · F10: panel'), li && li.pct, {hide: !li});
+  else if (S.firstSession) meter(L('Primeira sessão: o jogo anota os shaders que usa','First session: the game writes down the shaders it uses'), 0);
+  else if (!li) meter(S.counting ? L('Contando shaders prontos…','Counting ready shaders…') : L('Shaders: estado desconhecido','Shaders: status unknown'), null, {indet: S.counting, hide: !S.counting});
+  else if (li.left < 1000) meter(`<b>${L('Shaders prontos','Shaders ready')}</b> · ${num(li.done)} ${L('de','of')} ${num(li.known)}`, 100, {ok: true});
+  else {
+    meter(`<b>${num(li.done)} ${L('de','of')} ${num(li.known)}</b> ${L('shaders prontos · áreas novas podem travar','shaders ready · new areas may stall')}`, li.pct);
+    $('mTxt').title = `${L('Faltam','Missing')} ${num(li.left)} · ~${minutes(li.left)} min ${L('para preparar, uma vez','to prepare, once')}`;
+  }
+}
+
+function play(){
+  const li = leftInfo();
+  if (li && li.left >= 1000 && !S.noask) {
+    $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('shaders para preparar. Sem eles, cada área nova compila os seus na hora.','shaders left to prepare. Without them each new area compiles its own on the spot.')}`;
+    $('warmPrepS').textContent = `~${minutes(li.left)} min ${L('uma vez · usa a CPU · se for interrompido, continua de onde parou','once · uses the CPU · if interrupted, it goes on where it stopped')}`;
+    const nv = nvNote(); $('warmNv').hidden = !nv; $('warmNv').innerHTML = nv;
+    $('warmNoAsk').checked = false; pickOpt(document.querySelector('.opt[data-w=prep]'));
+    $('warm').classList.add('on'); return;
+  }
+  send('play');
+}
+function warmGo(){
+  const w = document.querySelector('.opt.on').dataset.w;
+  if ($('warmNoAsk').checked) send('ask|0');
+  closeModal('warm'); send(w === 'prep' ? 'prepare' : 'play');
+}
+function prepBtn(){ send(S && S.busy === 'preparing' ? 'stop' : 'prepare'); }
+function pickOpt(el){ document.querySelectorAll('.opt').forEach(o => o.classList.remove('on')); el.classList.add('on'); el.querySelector('input').checked = true; }
+document.querySelectorAll('.opt').forEach(o => o.onclick = () => pickOpt(o));
+$('mode').querySelectorAll('button').forEach(b => b.onclick = () => set('series_x', b.dataset.v));
+// The keys, as the engine maps them (crates/victory-hle/src/modules/gameinput.rs).
+// Each row: groups of keys joined by "or" ("m:" a mouse input), then what it does.
+const KEYS_GAME = [
+  [[['m:Clique|Click'], ['F9']], 'Liga o mouse para olhar', 'Mouse look on'],
+  [[['F9'], ['Esc'], ['Alt+Tab']], 'Solta o ponteiro', 'Let the pointer go'],
+  [[['W A S D']], 'Andar', 'Move'],
+  [[['m:Mouse'], ['I J K L']], 'Olhar (analógico direito)', 'Look (right stick)'],
+  [[['m:Botão direito|Right button'], ['E']], 'Gatilho esquerdo', 'Left trigger', 'Mirar · E interage', 'Aim · E interacts'],
+  [[['m:Botão esquerdo|Left button'], ['C']], 'Gatilho direito', 'Right trigger', 'Atirar', 'Shoot'],
+  [[['Shift', 'Ctrl']], 'Clique dos analógicos', 'Stick clicks', 'F e H também', 'F and H too'],
+  [[['Espaço|Space', 'Backspace', 'X', 'Y']], 'A, B, X, Y', 'A, B, X, Y', 'Enter também é A, Tab é Y', 'Enter is A too, Tab is Y'],
+  [[['Q', 'Z']], 'Bumper esquerdo / direito', 'Left / right bumper'],
+  [[['Setas|Arrows'], ['m:Roda|Wheel']], 'Direcional', 'D-pad', 'A roda rola os menus', 'The wheel scrolls menus'],
+  [[['Esc']], 'Menu', 'Menu', 'Também solta o ponteiro', 'Also lets the pointer go'],
+  [[['V']], 'View', 'View'],
+];
+const KEYS_OPTI = [
+  [[['F1']], 'Opções do opti vicity (upscaler, frame generation…)', 'opti vicity options (upscaler, frame generation…)'],
+  [[['F10']], 'Mostra ou esconde o painel de desempenho', 'Shows or hides the performance panel'],
+  [[['F8']], 'Marca um momento no log', 'Marks a moment in the log', 'Só no modo diagnóstico', 'Diagnostic mode only'],
+];
+function keyRows(rows){
+  const kb = k => { const m = k.startsWith('m:'), [pt, en] = (m ? k.slice(2) : k).split('|'); return `<kbd${m ? ' class="m"' : ''}>${EN && en ? en : pt}</kbd>`; };
+  return rows.map(([groups, pt, en, spt, sen]) =>
+    `<div class="key"><span class="lhs">${groups.map(g => g.map(kb).join('')).join(`<span class="or">${L('ou','or')}</span>`)}</span>` +
+    `<span class="what">${L(pt, en)}${spt ? `<small>${L(spt, sen)}</small>` : ''}</span></div>`).join('');
+}
+// Clean test: sizes come with "cacheinfo"; nothing is deleted before "Apagar".
+let CI = null;
+function size(b){ return b == null ? '…' : b < 1073741824 ? Math.round(b / 1048576) + ' MB' : gb(b); }
+function openClean(){ $('cleanNv').checked = false; renderClean(); $('clean').classList.add('on'); send('cacheinfo'); }
+function renderClean(){
+  $('cleanP').textContent = L(
+    `Apaga ${size(CI && CI.cache)} do cache do opti vicity: shaders traduzidos e pipelines preparados (a lista do que o jogo cria fica, para o Preparar shaders). Na próxima vez que jogar, tudo é carregado do zero (a primeira sessão fica lenta e com travadas, como da primeira vez). O save não é tocado.`,
+    `Deletes ${size(CI && CI.cache)} of opti vicity's cache: translated shaders and prepared pipelines (the list of what the game creates stays, for Prepare shaders). The next time you play, everything loads from scratch (the first session is slow and stalls, as the first time). The save is not touched.`);
+  const nv = S && S.nvidia && !(CI && CI.nvidia === null);
+  $('cleanNvRow').hidden = !nv;
+  $('cleanNvT').textContent = L(`Também o cache de shaders da NVIDIA (${size(CI && CI.nvidia)}). Vale para todos os jogos: eles recompilam os shaders na próxima vez.`,
+    `NVIDIA's shader cache too (${size(CI && CI.nvidia)}). It is shared by every game: they compile their shaders again next time.`);
+}
+function clean(){ closeModal('clean'); closeSheet(); send('cacheclear|' + ($('cleanNv').checked ? '1' : '0')); }
+function toggleControls(show){
+  const on = show === undefined ? !$('controls').classList.contains('on') : show;
+  if (on) { $('keysGame').innerHTML = keyRows(KEYS_GAME); $('keysOpti').innerHTML = keyRows(KEYS_OPTI); closeSheet(); }
+  $('controls').classList.toggle('on', on); $('ctlBtn').classList.toggle('on', on);
+}
+function openSheet(sec){ toggleControls(false); $('sheet').classList.add('on'); showSec(sec); }
+function closeSheet(){ $('sheet').classList.remove('on'); }
+function openSaves(){ $('saves').classList.add('on'); send('saves'); }
+function renderSaves(m){
+  const busy = !S || S.busy !== 'idle';
+  if (!m.ok) { $('svPath').textContent = L('Escolha a pasta do jogo primeiro','Choose the game folder first'); $('svLast').textContent = '—'; }
+  else {
+    $('svPath').textContent = m.folder;
+    $('svLast').textContent = m.last ? new Date(m.last).toLocaleString(EN ? 'en' : 'pt-BR', {dateStyle:'short', timeStyle:'short'}) : L('Nenhum ainda','None yet');
+  }
+  $('svWait').hidden = !m.waiting;
+  $('svWait').innerHTML = `<b>${L('Seus saves do VIctory','Your VIctory saves')}</b><br>` + L('Eles estão na pasta compartilhada (%LOCALAPPDATA%\\victory\\data) e serão copiados para cá na primeira vez que você jogar ou abrir a pasta. A cópia original não é alterada.','They are in the shared folder (%LOCALAPPDATA%\\victory\\data) and will be copied here the first time you play or open the folder. The original is left as it is.');
+  $('svOpen').disabled = !m.ok;
+  $('svImport').disabled = $('svFresh').disabled = !m.ok || busy;
+  $('svImpT').textContent = m.importing ? L('Importando…','Importing…') : L('Importar save (.zip, .rar, .7z)','Import a save (.zip, .rar, .7z)');
+  $('svImpS').textContent = S && S.busy === 'running' ? L('Feche o jogo antes de importar','Close the game before importing')
+    : L('Ou arraste o arquivo para a janela · o save atual vai para save-backups antes','Or drop the file on the window · the current save goes to save-backups first');
+}
+function closeModal(id){ $(id).classList.remove('on'); }
+function showSec(s){
+  if (s === 'c') { $('keysSetGame').innerHTML = keyRows(KEYS_GAME); $('keysSetOpti').innerHTML = keyRows(KEYS_OPTI); }
+  document.querySelectorAll('.nav button[data-s]').forEach(x => x.classList.toggle('on', x.dataset.s === s));
+  document.querySelectorAll('.sec').forEach(x => x.classList.toggle('on', x.id === 's-' + s));
+}
+document.querySelectorAll('.nav button[data-s]').forEach(b => b.onclick = () => showSec(b.dataset.s));
+document.querySelectorAll('.seg[data-set]').forEach(g => g.querySelectorAll('button').forEach(b => b.onclick = () => set(g.dataset.set, b.dataset.v)));
+document.querySelectorAll('.sw[data-set]').forEach(b => b.onclick = () => set(b.dataset.set, b.classList.contains('on') ? '0' : '1'));
+document.querySelectorAll('select[data-set]').forEach(s => s.onchange = () => set(s.dataset.set, s.value));
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    const open = ['alert', 'clean', 'fresh', 'warm', 'saves'].find(id => $(id).classList.contains('on'));
+    if (open) closeModal(open); else { closeSheet(); toggleControls(false); }
+  }
+  if (e.key === 'F5' || (e.ctrlKey && 'rpf'.includes(e.key.toLowerCase()))) e.preventDefault();
+});
+addEventListener('contextmenu', e => e.preventDefault());
+
+function onMessage(m){
+  if (m.t === 'state') { S = m; render(); }
+  else if (m.t === 'ram') { R = m; renderRam(); }
+  else if (m.t === 'phase') { W = {text: m.text, indet: true}; renderMeter(); }
+  else if (m.t === 'progress') {
+    // The count goes inside the bar; a run of every shader also says the
+    // disk it will take (the pack of prepared pipelines).
+    const all = /todos os shaders|every shader/.test(m.phase || '');
+    const disk = all ? ` · ${L('até','up to')} ~${gb(m.total * PACK_BYTES_EACH)} ${L('em disco','of disk')}` : '';
+    W = m.total > 0 ? {text: m.phase + disk, count: `${num(m.done)} / ${num(m.total)}`, pct: Math.floor(m.done * 100 / m.total)}
+      : {text: m.phase, indet: true};
+    renderMeter();
+  }
+  else if (m.t === 'status') { const s = $('status'); s.className = 'status ' + (m.tone || 'muted'); s.textContent = m.text; }
+  else if (m.t === 'saves') renderSaves(m);
+  else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
+  else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
+}
+if (host) host.addEventListener('message', e => onMessage(e.data));
+
+// A save dropped anywhere on the window is imported; the file goes to the
+// launcher beside the message (WebView2 gives it its path there).
+let dropTimer = 0;
+const isFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+function dropBlocked(){
+  if (!S || !S.gameOk) return L('Escolha a pasta do jogo primeiro','Choose the game folder first');
+  if (S.busy === 'running') return L('Feche o jogo antes de trocar o save','Close the game before replacing the save');
+  if (S.busy !== 'idle') return L('Espere o launcher terminar','Wait for the launcher to finish');
+  return '';
+}
+addEventListener('dragover', e => {
+  e.preventDefault(); // never let the page open the file itself
+  if (!isFiles(e)) { e.dataTransfer.dropEffect = 'none'; return; }
+  const no = dropBlocked();
+  e.dataTransfer.dropEffect = no ? 'none' : 'copy';
+  $('drop').classList.add('on'); $('drop').classList.toggle('no', !!no);
+  $('dropT').textContent = no || L('Solte para importar o save','Drop to import the save');
+  $('dropS').textContent = no ? '' : L('.zip, .rar ou .7z · o save atual vai para save-backups antes','.zip, .rar or .7z · the current save goes to save-backups first');
+  clearTimeout(dropTimer); dropTimer = setTimeout(() => $('drop').classList.remove('on'), 150);
+});
+addEventListener('drop', e => {
+  e.preventDefault();
+  clearTimeout(dropTimer); $('drop').classList.remove('on');
+  if (!isFiles(e) || dropBlocked()) return;
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.(zip|rar|7z)$/i.test(file.name)) {
+    onMessage({t:'alert', title:L('Arquivo não suportado','Unsupported file'), text:L('Arraste um save compactado em .zip, .rar ou .7z.','Drop a save packed as .zip, .rar or .7z.')});
+    return;
+  }
+  openSaves();
+  if (host && host.postMessageWithAdditionalObjects) host.postMessageWithAdditionalObjects('savedrop', [file]);
+  else if (!host) onMessage({t:'alert', title:L('Save importado','Save imported'), text:'(demo) ' + file.name});
+  else onMessage({t:'alert', title:L('Não foi possível importar','Could not import'), text:L('Este WebView2 é antigo demais para arrastar arquivos. Use o botão Importar.','This WebView2 is too old to drop files. Use the Import button.')});
+});
+
+// Opened outside the launcher (a browser): a made-up state, to see the page.
+function demo(cmd){
+  if (cmd === 'cacheinfo') return onMessage({t:'cacheinfo', cache: 3.4*1073741824, nvidia: 9.2*1073741824});
+  if (cmd === 'saves') return onMessage({t:'saves', ok:true, folder:'%LOCALAPPDATA%\\opti-vicity\\data\\7952987A\\saves\\0009000000000001\\00000000-0000-0000-0000-00007952987a', last:Date.now()-3600e3, waiting:true, importing:false});
+  if (cmd !== 'ready') return;
+  onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
+    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd'},
+    dlss:false, shaders:{known:83612, left:80500}, counting:false, firstSession:false, noask:false, nvidia:true, dxcache: 9.2*1073741824,
+    pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
+}
+send('ready');
+</script>
+</body>
+</html>

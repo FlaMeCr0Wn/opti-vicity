@@ -1128,6 +1128,49 @@ mod remap_meter {
         LOCK[0].fetch_add(ns, Relaxed);
         LOCK[1].fetch_max(ns, Relaxed);
     }
+
+    // The split by view: the title's CPU view (XMemMapPhysicalPages and its
+    // scatter form) and its GPU view (CopyPageMappingsBatchX, `map_alias`),
+    // which title CPU code never reads (ledger F3): what mapping that view
+    // lazily would save.
+    thread_local! {
+        static GPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    /// Per view (CPU, GPU): outermost calls, pages, ns, page-table wait ns,
+    /// system calls, their ns.
+    static BY: [[AtomicU64; 6]; 2] = [const { [const { AtomicU64::new(0) }; 6] }; 2];
+
+    /// While held, this thread's mapping work is of the GPU view.
+    pub(super) struct GpuView(bool);
+    pub(super) fn gpu_view() -> GpuView {
+        GpuView(GPU.with(|g| g.replace(true)))
+    }
+    impl Drop for GpuView {
+        fn drop(&mut self) {
+            GPU.with(|g| g.set(self.0));
+        }
+    }
+    fn view() -> usize {
+        GPU.with(|g| usize::from(g.get()))
+    }
+    /// A counted call begins; whether it is the outermost on this thread.
+    pub(super) fn enter() -> bool {
+        DEPTH.with(|d| {
+            d.set(d.get() + 1);
+            d.get() == 1
+        })
+    }
+    pub(super) fn leave() {
+        DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+    pub(super) fn by_view(pages: usize, ns: u64, waited: u64) {
+        let b = &BY[view()];
+        b[0].fetch_add(1, Relaxed);
+        b[1].fetch_add(pages as u64, Relaxed);
+        b[2].fetch_add(ns, Relaxed);
+        b[3].fetch_add(waited, Relaxed);
+    }
     static LINE_MS: AtomicU64 = AtomicU64::new(0);
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -1144,6 +1187,9 @@ mod remap_meter {
         let s = &SYS[kind.min(3)];
         s[0].fetch_add(1, Relaxed);
         s[1].fetch_add(ns, Relaxed);
+        let b = &BY[view()];
+        b[4].fetch_add(1, Relaxed);
+        b[5].fetch_add(ns, Relaxed);
         s[2].fetch_max(ns, Relaxed);
         if ns > 5_000_000 {
             s[3].fetch_add(1, Relaxed);
@@ -1198,6 +1244,22 @@ mod remap_meter {
             lock[1] as f64 / 1e6,
             victory_gpu::remap_notes_take() as f64 / 1e6
         ));
+        for (name, b) in ["cpu view (XMemMapPhysicalPages, Scatter)", "gpu view (CopyPageMappings)"].iter().zip(&BY) {
+            let n: Vec<u64> = b.iter().map(|a| a.swap(0, Relaxed)).collect();
+            text.push_str(&format!(
+                "; {name} {} calls {} pages {:.1} ms (page table wait {:.1} ms, system calls {} {:.1} ms)",
+                n[0],
+                n[1],
+                n[2] as f64 / 1e6,
+                n[3] as f64 / 1e6,
+                n[4],
+                n[5] as f64 / 1e6
+            ));
+        }
+        if super::lazy::on() {
+            text.push_str("; ");
+            text.push_str(&super::lazy::line());
+        }
         tracing::info!(
             "remap meter (VICTORY_REMAP_METER=1), last 5 s: mapping calls {} of {} pages, {:.1} ms (waiting for our page table {:.1} ms; \
              longest {:.1} ms, over 5 ms {}){text}; free RAM {} MB",
@@ -1209,6 +1271,307 @@ mod remap_meter {
             c[4],
             free_mb()
         );
+    }
+}
+
+/// (`VICTORY_LAZY_GPU_VIEW=1`, off by default; `victory_gpu::lazyview`) The
+/// title's GPU view (`map_alias`, `CopyPageMappingsBatchX`) as a page table:
+/// its views are noted as usual ([`Physical::views`], [`Shown`], the GPU
+/// side's notes) but not mapped on the host until something touches them.
+/// Each gets a placeholder of its own when noted (a split, some 4 us, where
+/// an unmap and a map were 40-150 us each under load), so making it real
+/// later is one map into it, which needs neither [`PHYSICAL`] nor the
+/// placeholders around it.
+///
+/// Locks: [`VIEWS`](lazy) is taken after [`PHYSICAL`], and alone by the
+/// fault handler and the GPU side's readers ([`make`]), which hold nothing
+/// of the runtime's; it is held over the system call that makes a view
+/// real, so a view is either still to make or mapped, never in between.
+mod lazy {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
+    use std::sync::atomic::AtomicU64;
+
+    pub(super) fn on() -> bool {
+        static ON: LazyLock<bool> = LazyLock::new(|| {
+            let on = std::env::var("VICTORY_LAZY_GPU_VIEW").is_ok_and(|v| v.trim() == "1");
+            if on {
+                victory_gpu::lazyview::set_maker(make);
+                victory_gpu::lazyview::set_guarder(guard);
+                victory_gpu::lazyview::set_copier(copy);
+                victory_gpu::lazyview::set_resolver(resolve);
+                install();
+                tracing::info!(
+                    "VICTORY_LAZY_GPU_VIEW=1: the title's GPU view is noted, not mapped, until something touches it"
+                );
+            }
+            on
+        });
+        *ON
+    }
+
+    thread_local! {
+        static GPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// While held, the views this thread maps are of the GPU view.
+    pub(super) struct Gpu(bool);
+    pub(super) fn gpu() -> Gpu {
+        Gpu(GPU.with(|g| g.replace(true)))
+    }
+    impl Drop for Gpu {
+        fn drop(&mut self) {
+            GPU.with(|g| g.set(self.0));
+        }
+    }
+
+    /// Whether a view mapped now may stay unmapped on the host: of the GPU
+    /// view, with the switch on, its section's pages committed (through our
+    /// window of the section, as no view of the title's will commit them).
+    pub(super) fn may(slice: &Slice, len: usize) -> bool {
+        GPU.with(|g| g.get()) && on() && slice.section.window(slice.index, len / PAGE).is_some()
+    }
+
+    /// Views noted, not mapped on the host: address, bytes, what they show.
+    static VIEWS: LazyLock<Mutex<BTreeMap<usize, (usize, Slice)>>> = LazyLock::new(Default::default);
+
+    fn views() -> MutexGuard<'static, BTreeMap<usize, (usize, Slice)>> {
+        VIEWS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The 64 KiB blocks of noted views that the GPU side guards: made
+    /// read-only when their view is made real. Taken after [`VIEWS`](views).
+    static GUARDED: LazyLock<Mutex<std::collections::HashSet<usize>>> = LazyLock::new(Default::default);
+
+    fn guarded() -> MutexGuard<'static, std::collections::HashSet<usize>> {
+        GUARDED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The noted view over `at`, from `v`: its address, bytes and pages.
+    fn view_at(v: &BTreeMap<usize, (usize, Slice)>, at: usize) -> Option<(usize, usize, Slice)> {
+        v.range(..=at).next_back().filter(|(b, w)| at < **b + w.0).map(|(b, w)| (*b, w.0, w.1.clone()))
+    }
+
+    /// (`victory_gpu::lazyview::guard`) Guards or lets go of the block at
+    /// `at` if a noted view shows it; whether one did.
+    fn guard(at: usize, on: bool) -> bool {
+        let v = views();
+        if view_at(&v, at).is_none() {
+            return false;
+        }
+        let block = at / PAGE;
+        if on {
+            guarded().insert(block);
+        } else {
+            guarded().remove(&block);
+        }
+        true
+    }
+
+    /// (`victory_gpu::lazyview::pieces`) Our address of the byte at `at` (in
+    /// our window of the section) if a noted view shows it; else 0.
+    fn resolve(at: usize) -> usize {
+        let v = views();
+        let Some((base, _, slice)) = view_at(&v, at) else {
+            return 0;
+        };
+        match slice.section.window.get() {
+            Some(&window) if window != 0 => window + slice.index * PAGE + (at - base),
+            _ => 0,
+        }
+    }
+
+    /// (`victory_gpu::lazyview::through`) Copies `n` bytes between title
+    /// memory at `at` and `buffer` through our window of the section, if a
+    /// noted view shows all of them; whether it did.
+    fn copy(at: usize, buffer: *mut u8, n: usize, write: bool) -> bool {
+        let v = views();
+        let Some((base, size, slice)) = view_at(&v, at) else {
+            return false;
+        };
+        if at + n > base + size {
+            return false;
+        }
+        let Some(&window) = slice.section.window.get() else {
+            return false;
+        };
+        if window == 0 {
+            return false;
+        }
+        let ours = (window + slice.index * PAGE + (at - base)) as *mut u8;
+        // SAFETY: committed pages of our own view of the section (committed
+        // when the view was noted); `buffer` holds `n` bytes, the caller's.
+        unsafe {
+            if write {
+                std::ptr::copy_nonoverlapping(buffer.cast_const(), ours, n);
+            } else {
+                std::ptr::copy_nonoverlapping(ours.cast_const(), buffer, n);
+            }
+        }
+        true
+    }
+
+    /// Since the last line: views noted, their pages; views let go never
+    /// made real, their pages; splits that failed.
+    static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+    /// Notes `[base, base + len)` as a view of `slice` not mapped on the
+    /// host, in a placeholder of its own. With [`PHYSICAL`] held.
+    /// `split`: the placeholder may be larger than the view.
+    pub(super) fn add(base: usize, len: usize, slice: Slice, split: bool) {
+        if split
+            && counted(Call::Split, || unsafe {
+                // SAFETY: acts only on a placeholder (fails harmlessly when
+                // the range is one whole already).
+                VirtualFree(base as *mut c_void, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)
+            }) == 0
+        {
+            COUNTS[4].fetch_add(1, Ordering::Relaxed);
+        }
+        views().insert(base, (len, slice));
+        victory_gpu::lazyview::mark(base, len);
+        COUNTS[0].fetch_add(1, Ordering::Relaxed);
+        COUNTS[1].fetch_add((len / PAGE) as u64, Ordering::Relaxed);
+    }
+
+    /// The view at `base` goes: whether it was one never mapped on the host
+    /// (then there is nothing to unmap, and its placeholder is its own).
+    /// With [`PHYSICAL`] held.
+    pub(super) fn take(base: usize) -> bool {
+        let mut v = views();
+        let Some((len, _)) = v.remove(&base) else {
+            return false;
+        };
+        {
+            let mut g = guarded();
+            for block in base / PAGE..(base + len) / PAGE {
+                g.remove(&block);
+            }
+        }
+        drop(v);
+        victory_gpu::lazyview::unmark(base, len);
+        COUNTS[2].fetch_add(1, Ordering::Relaxed);
+        COUNTS[3].fetch_add((len / PAGE) as u64, Ordering::Relaxed);
+        true
+    }
+
+    /// Maps on the host every noted view over `[at, at + len)`; the pages
+    /// made real.
+    pub(super) fn make(at: usize, len: usize, cause: victory_gpu::lazyview::Cause) -> usize {
+        let mut v = views();
+        let end = at.saturating_add(len.max(1));
+        let first = v.range(..=at).next_back().filter(|(b, w)| **b + w.0 > at).map(|(b, _)| *b);
+        let hit: Vec<usize> = first.into_iter().chain(v.range(at.saturating_add(1)..end).map(|(b, _)| *b)).collect();
+        let mut pages = 0;
+        for base in hit {
+            let Some((size, slice)) = v.get(&base).cloned() else {
+                continue;
+            };
+            // SAFETY: maps the section over the view's own placeholder.
+            let mut view = unsafe {
+                MapViewOfFile3(
+                    slice.section.handle,
+                    GetCurrentProcess(),
+                    base as *const c_void,
+                    (slice.index * PAGE) as u64,
+                    size,
+                    MEM_REPLACE_PLACEHOLDER,
+                    PAGE_READWRITE,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if view.Value as usize != base {
+                // Its placeholder was not its own after all: cut it out.
+                // SAFETY: acts only on a placeholder.
+                unsafe { VirtualFree(base as *mut c_void, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) };
+                // SAFETY: as above.
+                view = unsafe {
+                    MapViewOfFile3(
+                        slice.section.handle,
+                        GetCurrentProcess(),
+                        base as *const c_void,
+                        (slice.index * PAGE) as u64,
+                        size,
+                        MEM_REPLACE_PLACEHOLDER,
+                        PAGE_READWRITE,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                };
+            }
+            if view.Value as usize != base {
+                static SAID: AtomicU64 = AtomicU64::new(0);
+                if SAID.fetch_add(1, Ordering::Relaxed) < 20 {
+                    tracing::warn!(
+                        address = format_args!("{base:#x}"),
+                        size,
+                        error = %std::io::Error::last_os_error(),
+                        "VICTORY_LAZY_GPU_VIEW: a view could not be made real"
+                    );
+                }
+                continue;
+            }
+            // Blocks the GPU side guards stay read-only on the host.
+            {
+                let mut g = guarded();
+                for block in base / PAGE..(base + size) / PAGE {
+                    if g.remove(&block) {
+                        let mut old = 0;
+                        // SAFETY: the view just mapped; only its protection changes.
+                        unsafe { VirtualProtect((block * PAGE) as *const c_void, PAGE, PAGE_READONLY, &mut old) };
+                    }
+                }
+            }
+            v.remove(&base);
+            victory_gpu::lazyview::unmark(base, size);
+            pages += size / PAGE;
+            victory_gpu::lazyview::made(cause, size / PAGE);
+        }
+        pages
+    }
+
+    /// The fault handler: a read or write of a noted view makes it real and
+    /// goes on. Ahead of the GPU side's (registered later, also first).
+    fn install() {
+        use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+        };
+        unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: the system passes the exception being dispatched.
+            let r = unsafe { &*(*info).ExceptionRecord };
+            if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || r.NumberParameters < 2 {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            let at = r.ExceptionInformation[1];
+            if !victory_gpu::lazyview::any(at, 1) {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            if make(at, 1, victory_gpu::lazyview::Cause::Fault) != 0 || !victory_gpu::lazyview::any(at, 1) {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            EXCEPTION_CONTINUE_SEARCH
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: the handler only maps views it noted.
+        ONCE.call_once(|| unsafe {
+            AddVectoredExceptionHandler(1, Some(on_fault));
+        });
+    }
+
+    /// For the remap meter's line.
+    pub(super) fn line() -> String {
+        let c: Vec<u64> = COUNTS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        format!(
+            "lazy GPU view (VICTORY_LAZY_GPU_VIEW=1): noted {} views {} pages, let go unmapped {} views {} pages, splits refused {}; {}",
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            c[4],
+            victory_gpu::lazyview::take_line()
+        )
     }
 }
 
@@ -1249,6 +1612,9 @@ fn counted<T>(call: Call, f: impl FnOnce() -> T) -> T {
 
 /// Counts a mapping call when dropped.
 struct Costed {
+    /// (remap meter) Not inside another counted call on this thread: its
+    /// time goes to the split by view once.
+    outer: bool,
     started: std::time::Instant,
     /// `None`: a copy of mappings.
     pages: Option<usize>,
@@ -1260,15 +1626,25 @@ struct Costed {
 impl Costed {
     fn begin(pages: Option<usize>) -> Option<Costed> {
         (super::dstorage::stream_log::on() || remap_meter::on())
-            .then(|| Costed { started: std::time::Instant::now(), pages, waited: 0, meter_pages: pages.unwrap_or(0) })
+            .then(|| Costed {
+                outer: remap_meter::enter(),
+                started: std::time::Instant::now(),
+                pages,
+                waited: 0,
+                meter_pages: pages.unwrap_or(0),
+            })
     }
 }
 
 impl Drop for Costed {
     fn drop(&mut self) {
         let ns = self.started.elapsed().as_nanos() as u64;
+        remap_meter::leave();
         if remap_meter::on() {
             remap_meter::call(self.pages.unwrap_or(self.meter_pages), ns, self.waited);
+            if self.outer {
+                remap_meter::by_view(self.pages.unwrap_or(self.meter_pages), ns, self.waited);
+            }
             if !super::dstorage::stream_log::on() {
                 return;
             }
@@ -1516,7 +1892,7 @@ fn scatter_deferred(addresses: *const *mut c_void, n: usize, pages: *const usize
 
 /// The fox base's `XMemMapPhysicalPagesScatter` after its checks, as it was.
 fn scatter_now(addresses: *const *mut c_void, n: usize, pages: *const usize) -> BOOL {
-    if side_by_side() > 1 && n > 1 {
+    if (side_by_side() > 1 || grouped_alone()) && n > 1 {
         // Read before any lock is taken, as in `XMemMapPhysicalPages`.
         let wanted: Vec<(usize, usize)> = (0..n)
             // SAFETY: the title passes `n` addresses and, unless null, `n` pages.
@@ -1566,12 +1942,17 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
         DEFER.before(from as usize, len as usize);
     }
     let (to, from, len) = (to as usize, from as usize, len as usize);
+    let _gpu = remap_meter::gpu_view();
+    let _lazy = lazy::gpu();
     let mut _costed = Costed::begin(None);
     if let Some(c) = &mut _costed {
         c.meter_pages = len.div_ceil(PAGE);
     }
     let _busy = Busy::begin();
     let mut physical = physical();
+    if let Some(c) = &mut _costed {
+        c.waited = c.started.elapsed().as_nanos() as u64;
+    }
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
     let _changing = remapping_in(&[affected(&physical, to, len)]);
     unmap(&mut physical, to, len);
@@ -1637,7 +2018,12 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
 
 /// The fox base's [`map_aliases`], as it was.
 fn map_aliases_now(ranges: &[(u64, u64, u64)]) -> bool {
-    let _costed = Costed::begin(None);
+    let _gpu = remap_meter::gpu_view();
+    let _lazy = lazy::gpu();
+    let mut _costed = Costed::begin(None);
+    if let Some(c) = &mut _costed {
+        c.meter_pages = ranges.iter().map(|r| (r.2 as usize).div_ceil(PAGE)).sum();
+    }
     lift_thread();
     if side_by_side() <= 1 {
         return ranges.iter().all(|&(to, from, len)| map_alias(to, from, len));
@@ -1834,6 +2220,19 @@ fn side_by_side() -> usize {
     }
 }
 
+/// Whether a scatter call goes in groups ([`scatter`]) also when one thread
+/// maps (`VICTORY_MAP_GROUP`, 1 unless set; 0: page by page, each a call of
+/// its own, as before). The title sends one scatter call per streaming batch;
+/// page by page, each page took the mapping lock, told the GPU side of a
+/// remapping and was counted on its own: run 101259, with the launcher's
+/// `VICTORY_MAP_THREADS=1`, 758k calls of one page, 94 s, 22 s of it waiting
+/// for the lock. A group of [`GROUP`] pages takes it once; the caller makes
+/// the system calls one after the other, as before.
+fn grouped_alone() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var("VICTORY_MAP_GROUP").map_or(true, |v| v.trim() != "0"));
+    *ON
+}
+
 /// Threads while the title streams fast: they stand in the host's queue side
 /// by side, each for a millisecond or two a page in the world's first seconds.
 const WIDE: usize = 16;
@@ -1910,16 +2309,20 @@ struct Op {
     own: bool,
     /// (`VICTORY_POOL_DISCARD`) What the view taken away showed.
     old: Option<Slice>,
+    /// (`VICTORY_LAZY_GPU_VIEW`) The view taken away was never mapped on
+    /// the host; the new one is not to be.
+    was_lazy: bool,
+    lazy: bool,
 }
 
 impl Op {
     fn new(at: usize, slice: Option<Slice>) -> Op {
-        Op { at, slice, had: false, own: false, old: None }
+        Op { at, slice, had: false, own: false, old: None, was_lazy: false, lazy: false }
     }
 
     /// The system calls; whether the host did as asked.
     fn run(&self) -> bool {
-        if self.had {
+        if self.had && !self.was_lazy {
             // SAFETY: a view we mapped; it becomes a placeholder again.
             let gone = counted(Call::Unmap, || unsafe {
                 UnmapViewOfFile2(
@@ -1935,6 +2338,9 @@ impl Op {
         let Some(slice) = &self.slice else {
             return true;
         };
+        if self.lazy {
+            return true;
+        }
         show(self.at, PAGE, slice, self.own)
     }
 }
@@ -1960,6 +2366,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                 victory_gpu::title_memory_unmapping(op.at, PAGE);
                 physical.holes.remove(&op.at);
                 (op.had, op.own) = (true, lean());
+                op.was_lazy = lazy::take(op.at);
             }
             // Part of a larger view.
             Some(_) => {
@@ -1967,6 +2374,9 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
             }
             None => {}
         }
+        // (`VICTORY_LAZY_GPU_VIEW`) Its placeholder is its own after this
+        // loop either way (cut out below, or left by the view before).
+        op.lazy = op.slice.as_ref().is_some_and(|s| lazy::may(s, PAGE));
         if op.had {
             continue;
         }
@@ -1994,6 +2404,9 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                     shown_mut().note(op.at, PAGE, &slice);
                     victory_gpu::title_memory_remapped(op.at, PAGE);
                     victory_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
+                    if op.lazy {
+                        lazy::add(op.at, PAGE, slice.clone(), false);
+                    }
                     physical.views.insert(op.at, (PAGE, slice));
                 } else {
                     physical.holes.insert(op.at, PAGE);
@@ -2004,6 +2417,9 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                 shown_mut().note(op.at, PAGE, &slice);
                 victory_gpu::title_memory_remapped(op.at, PAGE);
                 victory_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
+                if op.lazy {
+                    lazy::add(op.at, PAGE, slice.clone(), false);
+                }
                 physical.views.insert(op.at, (PAGE, slice));
             }
             None if op.had && done => {
@@ -2093,8 +2509,9 @@ mod pool {
 
     /// Runs `ops`; each with whether the host did it.
     pub(super) fn all(ops: Vec<Op>) -> Vec<(Op, bool)> {
-        // Waking the others takes longer than a few quick calls.
-        if ops.len() < 3 {
+        // Waking the others takes longer than a few quick calls; with one
+        // thread (`grouped_alone`) the caller makes them all.
+        if ops.len() < 3 || side_by_side() <= 1 {
             return ops
                 .into_iter()
                 .map(|op| {
@@ -2128,7 +2545,7 @@ mod pool {
             .ops
             .iter()
             .map(|(op, done)| {
-                let op = Op { at: op.at, slice: op.slice.clone(), had: op.had, own: op.own, old: op.old.clone() };
+                let op = Op { at: op.at, slice: op.slice.clone(), had: op.had, own: op.own, old: op.old.clone(), was_lazy: op.was_lazy, lazy: op.lazy };
                 (op, done.load(Ordering::Acquire))
             })
             .collect()
@@ -2138,6 +2555,16 @@ mod pool {
 /// Maps `slice` and the slices after it over `[base, base + len)`, which
 /// must lie in one placeholder.
 fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice) -> bool {
+    // (`VICTORY_LAZY_GPU_VIEW`) Of the GPU view: noted as below, not mapped.
+    if lazy::may(&slice, len) {
+        let own = physical.holes.remove(&base) == Some(len);
+        shown_mut().note(base, len, &slice);
+        victory_gpu::title_memory_remapped(base, len);
+        victory_gpu::title_memory_view(base, len, slice.section.handle as usize, (slice.index * PAGE) as u64);
+        lazy::add(base, len, slice.clone(), !own);
+        physical.views.insert(base, (len, slice));
+        return true;
+    }
     let own = physical.holes.remove(&base) == Some(len) && lean();
     if !show(base, len, &slice, own) {
         return false;
@@ -2338,16 +2765,22 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
             victory_gpu::title_memory_splitting(at, size);
         }
         victory_gpu::title_memory_unmapping(at, size);
+        // (`VICTORY_LAZY_GPU_VIEW`) A view never mapped on the host: its
+        // placeholder is its own already.
         // SAFETY: a view we mapped; it becomes a placeholder again.
-        let gone = counted(Call::Unmap, || unsafe {
-            UnmapViewOfFile2(
-                GetCurrentProcess(),
-                MEMORY_MAPPED_VIEW_ADDRESS {
-                    Value: at as *mut c_void,
-                },
-                MEM_PRESERVE_PLACEHOLDER,
-            )
-        });
+        let gone = if lazy::take(at) {
+            1
+        } else {
+            counted(Call::Unmap, || unsafe {
+                UnmapViewOfFile2(
+                    GetCurrentProcess(),
+                    MEMORY_MAPPED_VIEW_ADDRESS {
+                        Value: at as *mut c_void,
+                    },
+                    MEM_PRESERVE_PLACEHOLDER,
+                )
+            })
+        };
         if gone != 0 && at >= base && at + size <= end {
             physical.holes.insert(at, size);
         }
@@ -2779,6 +3212,7 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.
@@ -2856,6 +3290,12 @@ mod tests {
 
     #[test]
     fn transfers_shrink_the_title_budget() {
+        // A page of its own: the title holds some memory whatever other
+        // tests left allocated (alone, or after ones that free all theirs,
+        // it held none).
+        let mut page = [0usize; 1];
+        let mut n = 1;
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut n, page.as_mut_ptr()), 1);
         let mut before = WorkingSet::default();
         assert_eq!(XMemGetWorkingSetStatistics(0x2000_0001, &mut before), 1);
         assert!(before.title_used > 0);
@@ -2866,6 +3306,7 @@ mod tests {
         let mut after = WorkingSet::default();
         XMemGetWorkingSetStatistics(0x2000_0001, &mut after);
         assert_eq!(before.title_limit - after.title_limit, 128 * MIB);
+        assert_eq!(XMemFreePhysicalPages(1, page.as_ptr()), 1);
     }
 
     #[test]
@@ -2894,6 +3335,84 @@ mod tests {
             assert!(report.contains("Windows paging file size"));
         }
         assert!(!fallback.contains("System commit:"));
+    }
+
+    #[test]
+    fn the_gpu_view_is_noted_and_mapped_when_touched() {
+        // Run with `VICTORY_LAZY_GPU_VIEW=1` to test the switch (the switch is
+        // read once for the whole process).
+        if !lazy::on() {
+            return;
+        }
+        let mut pages = [0usize; 2];
+        let mut n = 2;
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+        let reserve = || XMemVirtualAlloc(std::ptr::null_mut(), 4 * PAGE, MEM_RESERVE | PAGES_64K, 0, PAGE_READWRITE);
+        let (a, b) = (reserve(), reserve());
+        assert_eq!(XMemMapPhysicalPages(a, 2, pages.as_ptr()), a);
+        // SAFETY: mapped read-write (the CPU view is mapped at once).
+        unsafe { a.cast::<u8>().add(PAGE).write(42) };
+        let (b, bu) = (b as usize, b as u64);
+        // Both pages, then one again over the other: noted, nothing on the host.
+        assert!(map_aliases(&[(bu, a as u64, 2 * PAGE as u64)]));
+        assert!(map_alias(bu + PAGE as u64, a as u64 + PAGE as u64, PAGE as u64));
+        assert!(victory_gpu::lazyview::any(b, 2 * PAGE));
+        assert_eq!(query(b as *mut c_void).host.State, MEM_RESERVE);
+        // Read (and written) through our view of the pages, still unmapped;
+        // a range half on the host goes there for that half.
+        let mut got = [0u8; 2];
+        assert!(victory_gpu::lazyview::through(b + PAGE - 1, got.as_mut_ptr(), 2, false, |_, _| false));
+        assert_eq!(got, [0, 42]);
+        // Read where it lies, in our view of the pages: the same bytes.
+        let mut seen = Vec::new();
+        victory_gpu::lazyview::pieces(b + PAGE - 1, 2, |piece| seen.extend_from_slice(piece));
+        assert_eq!(seen, [0, 42]);
+        let mut put = [43u8];
+        assert!(victory_gpu::lazyview::through(b + PAGE, put.as_mut_ptr(), 1, true, |_, _| false));
+        // SAFETY: the CPU view, mapped.
+        assert_eq!(unsafe { a.cast::<u8>().add(PAGE).read() }, 43);
+        // SAFETY: as above.
+        unsafe { a.cast::<u8>().add(PAGE).write(42) };
+        assert!(victory_gpu::lazyview::any(b, 2 * PAGE));
+        // A guard is kept on a block with no view; the view made real for a
+        // read is read-only while it stands, and a guard let go after that
+        // is the host's to let go.
+        assert!(victory_gpu::lazyview::guard(b + PAGE, true));
+        victory_gpu::lazyview::real(b + PAGE, 1, victory_gpu::lazyview::Cause::KernelRead);
+        assert_eq!(query((b + PAGE) as *mut c_void).host.Protect, PAGE_READONLY);
+        assert!(!victory_gpu::lazyview::guard(b + PAGE, false));
+        let mut old = 0;
+        // SAFETY: the view just made real.
+        unsafe { VirtualProtect((b + PAGE) as *const c_void, PAGE, PAGE_READWRITE, &mut old) };
+        // A guard let go while no view is there leaves the view read-write.
+        assert!(victory_gpu::lazyview::guard(b, true));
+        assert!(victory_gpu::lazyview::guard(b, false));
+        // A read through the kernel makes it real.
+        victory_gpu::lazyview::real(b + PAGE, 1, victory_gpu::lazyview::Cause::KernelRead);
+        assert!(!victory_gpu::lazyview::any(b + PAGE, PAGE));
+        assert!(victory_gpu::lazyview::any(b, PAGE));
+        // A plain read faults and makes it real.
+        // SAFETY: a view of the runtime's; its fault handler maps it.
+        assert_eq!(unsafe { ((b + PAGE) as *const u8).read() }, 42);
+        // SAFETY: as above.
+        assert_eq!(unsafe { (b as *const u8).read() }, 0);
+        assert!(!victory_gpu::lazyview::any(b, 2 * PAGE));
+        // Unmapped again, and noted again then taken away unmapped.
+        assert!(map_alias(bu, 0, 2 * PAGE as u64));
+        assert_eq!(query(b as *mut c_void).host.State, MEM_RESERVE);
+        assert!(map_alias(bu, a as u64 + PAGE as u64, PAGE as u64));
+        assert!(victory_gpu::lazyview::any(b, PAGE));
+        assert!(map_alias(bu, 0, PAGE as u64));
+        assert!(!victory_gpu::lazyview::any(b, PAGE));
+        // A CPU-view call over a noted view, then a read there.
+        assert!(map_alias(bu, a as u64 + PAGE as u64, PAGE as u64));
+        assert_eq!(XMemMapPhysicalPages(b as *mut c_void, 1, pages.as_ptr()), b as *mut c_void);
+        assert!(!victory_gpu::lazyview::any(b, PAGE));
+        // SAFETY: mapped by the CPU-view call.
+        assert_eq!(unsafe { (b as *const u8).read() }, 0);
+        assert_eq!(XMemMapPhysicalPages(b as *mut c_void, 1, std::ptr::null()), b as *mut c_void);
+        assert_eq!(XMemMapPhysicalPages(a, 2, std::ptr::null()), a);
+        assert_eq!(XMemFreePhysicalPages(2, pages.as_ptr()), 1);
     }
 
     #[test]

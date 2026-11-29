@@ -34,8 +34,8 @@ publisher. It is licensed GPL-3.0-or-later, like everything it is built on.
 >   interna e o FG (AMD FSR 3 2x em qualquer placa; DLSS 2x a 6x nas RTX 40/50). No jogo, **F1** abre as opções: o FG liga e
 >   desliga na hora; o resto vale ao reiniciar ("Salvar e reiniciar agora" reabre o jogo sozinho). O DLSS precisa dos arquivos
 >   da NVIDIA: botão "Baixar arquivos do DLSS" no launcher (baixa ~263 MB do GitHub da NVIDIA uma vez).
-> - **Mouse:** clique na imagem (ou F9) para olhar com o mouse; F9 ou Alt+Tab solta. WASD anda, botão esquerdo/direito =
->   atirar/mirar, Espaço ou Enter = A.
+> - **Mouse:** clique na imagem (ou F9) para olhar com o mouse; F9, Esc ou Alt+Tab solta. WASD anda, botão esquerdo/direito =
+>   atirar/mirar, roda = setas nos menus, Espaço ou Enter = A, E = interagir.
 > - **Placa de 8 GB:** escolha "8 GB" no launcher.
 
 ## Quick start
@@ -82,7 +82,9 @@ What it keeps where:
 - **Choices:** `%LOCALAPPDATA%\opti-vicity\launcher.ini`.
 - **Cache** (shaders and pipelines): `%LOCALAPPDATA%\opti-vicity\cache`.
 - **Logs:** `%LOCALAPPDATA%\opti-vicity\logs`.
-- **Saves:** they stay where every VIctory build keeps them, in `%LOCALAPPDATA%\victory\data`.
+- **Saves:** `%LOCALAPPDATA%\opti-vicity\data`, a folder only this launcher uses, so other VIctory builds never write over them.
+  - The first time, the saves (and the game's settings) in the shared `%LOCALAPPDATA%\victory\data` are copied here. That folder is only read.
+  - The floppy button opens the save folder, or imports a save from a zip, rar or 7z. The current save is moved to `%LOCALAPPDATA%\opti-vicity\save-backups` first.
 
 The engine is `victory.exe` in `bin\`. The launcher starts it with the settings in
 [`apps/opti-vicity/src/settings.rs`](apps/opti-vicity/src/settings.rs), and reads the progress of
@@ -94,27 +96,32 @@ The engine is `victory.exe` in `bin\`. The launcher starts it with the settings 
 The title only knows controllers, so the keyboard and mouse drive a stand-in controller. A real controller works at the
 same time.
 
+The map is Project Neptune VI 1.0.2's.
+
 | Key / mouse | Controller |
 |---|---|
 | **Click on the picture**, or **F9** | Take the mouse for looking around (the pointer is hidden). |
-| **F9**, or Alt+Tab | Let the pointer go. |
+| **F9**, Esc, or Alt+Tab | Let the pointer go. |
 | Mouse movement | Right stick. |
 | Left / right mouse button | Right / left trigger (shoot / aim). |
+| Mouse wheel | D-pad up / down, one press a notch (scrolls menus). |
 | W A S D | Left stick. |
 | I J K L | Right stick (keys). |
 | Space or Enter | A |
 | Backspace | B |
-| X / Y | X / Y |
-| Q / E | Left / right bumper. |
-| Shift / Ctrl (or F / H) | Left / right stick click. |
-| Z / C | Left / right trigger (keys). |
-| Esc / Tab | Menu / View. |
+| X | X |
+| Y or Tab | Y |
+| Q / Z | Left / right bumper. |
+| E / C | Left / right trigger (keys; E interacts). |
+| Shift / Ctrl (either side, or F / H) | Left / right stick click. |
+| Esc / V | Menu / View. |
 | Arrows | D-pad. |
 | F1 | The options menu (arrows pick and change, Enter confirms, F1 or Esc closes). The game gets no keys or mouse while it is open; a controller still works. |
 | F10 | Show or hide the overlay. |
 
-The mouse works like a stick, not a direct camera: about 1,000 pixels a second pushes the stick to its end, and the
-movement is smoothed over a few readings.
+The mouse works like a stick, not a direct camera: about 1,000 counts a second pushes the stick to its end, and the
+movement is smoothed over a few readings. It is read as raw input, so it keeps counting at the screen's edge.
+`VICTORY_KEYBOARD=0` keeps the keyboard and the mouse away from the game (controller only).
 
 ## What opti-vicity adds
 
@@ -131,6 +138,7 @@ it:
   | `VICTORY_TEXTURE_MIP_DROP` | 1 | **0** (1 with "8 GB") | Full textures on 12 GB+ cards. |
   | `VICTORY_PIPELINE_WAIT_MS` | 20 | **2000** | With 20 ms, a draw whose pipeline was still compiling was skipped. On a first visit that meant black screens, broken text and people without heads. |
   | `VICTORY_CACHE_DIR` | default | `%LOCALAPPDATA%\opti-vicity\cache` | One fixed cache. Pipelines are written down (`VICTORY_PIPELINE_BOOK=1`) and compiled ahead after each new build (`victory warm --used`). |
+  | `VICTORY_DATA_DIR` | default | `%LOCALAPPDATA%\opti-vicity\data` | Saves of its own (see above). A `VICTORY_DATA_DIR` you set still wins. |
   | `VICTORY_LOG` | info | warn | Smaller logs. |
 
 - **Performance overlay** (`crates/victory-gpu/src/overlay.rs`, `pixels.rs`): FPS and ms with the 30 s high/low/average,
@@ -138,9 +146,11 @@ it:
   - It is a separate click-through window drawn with GDI on its own thread, so it costs the frame nothing.
   - F10 shows or hides it; `VICTORY_OVERLAY=0` turns it off.
 - **Mouse and keyboard** (`crates/victory-hle/src/modules/gameinput.rs`):
-  - the mouse on the stand-in pad;
-  - Space as A, and Shift/Ctrl as stick clicks;
-  - `VICTORY_MOUSE` scales the mouse, and 0 turns it off.
+  - the mouse on the stand-in pad, read as raw input, and the wheel as D-pad steps;
+  - Project Neptune VI 1.0.2's key map (Space as A, Tab as Y, V as View, Q/Z bumpers, E/C triggers, Shift/Ctrl as stick
+    clicks);
+  - `VICTORY_MOUSE` scales the mouse, and 0 turns it off;
+  - `VICTORY_KEYBOARD=0` keeps the keyboard and the mouse off the stand-in pad.
 - **Build label** (`crates/victory-gpu/build.rs`): it follows the current commit.
 - **Upscaling and frame generation:**
   - **AMD FSR 3.1 for PC** (`crates/victory-hle/src/modules/fidelityfx.rs`): serves the title's FidelityFX calls, at any render

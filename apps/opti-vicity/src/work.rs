@@ -5,8 +5,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::settings::{self, Config, t};
 
@@ -53,6 +54,7 @@ pub struct Plan {
 
 /// Runs `plan` on a thread of its own; `post` delivers each event to the window.
 pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
+    STOPPED.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(settings::logs_dir());
         let mut recorded_none = false;
@@ -73,16 +75,20 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
 }
 
 /// The engine with the game's environment: inherited `VICTORY_*` variables
-/// are dropped (except where saves go), the launcher's set put in.
+/// are dropped (except where saves go, `VICTORY_DATA_DIR`), the launcher's set put in.
 fn engine(plan: &Plan) -> Command {
-    let mut cmd = Command::new(&plan.engine);
+    engine_command(&plan.engine, &plan.game, &plan.cfg, &plan.cache)
+}
+
+fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Command {
+    let mut cmd = Command::new(engine);
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("VICTORY_") && name != "VICTORY_DATA_DIR" {
             cmd.env_remove(&key);
         }
     }
-    cmd.envs(settings::environment(&plan.cfg, &plan.game, &plan.cache));
+    cmd.envs(settings::environment(cfg, game, cache));
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
@@ -106,13 +112,40 @@ fn prepare(plan: &Plan, post: &impl Fn(Event)) -> Result<bool, String> {
         ));
         ok &= step(plan, &[rpf.as_os_str()], "shaders", &log, post)?;
     }
-    let known = plan.cache.join(r"pipelines\known-pipelines.bin");
-    let recorded_none = !known.is_file();
+    // Both halves of the book: the pipelines name their shaders by hash, and
+    // without the shaders' file `warm` makes none and says nothing is wrong.
+    let book = plan.cache.join("pipelines");
+    let recorded_none = !(book.join("known-pipelines.bin").is_file() && book.join("known-shaders.bin").is_file());
     if !recorded_none {
+        // Play: only the pipelines earlier runs drew with (a minute or two).
+        // The Prepare button: every pipeline the game was seen creating, as
+        // Neptune's "Warm shaders" does (~84k, 20-60 min once, into the
+        // driver's cache; `warm-done.txt` lets a stopped one go on). Those
+        // never drawn yet are what made the 0.5-2 s waits on first visits.
+        let full = plan.force_prepare && !plan.run;
+        // (Half the logical cores: Neptune measured 16 processes running the
+        // driver out of memory.)
+        let jobs = std::thread::available_parallelism()
+            .map_or(4, |n| n.get() / 2)
+            .max(2)
+            .to_string();
+        let args: Vec<&std::ffi::OsStr> = if full {
+            vec!["--jobs".as_ref(), jobs.as_ref()]
+        } else {
+            vec!["--used".as_ref()]
+        };
         post(Event::Phase(
-            t("Compilando os pipelines", "Compiling the pipelines").into(),
+            if full {
+                // Short, above Play; the page adds the disk it takes and puts
+                // the count inside the bar. (If stopped, it goes on where it
+                // stopped: `warm-done.txt`.)
+                t("Preparando todos os shaders · uma vez, 20-60 min", "Preparing every shader · once, 20-60 min")
+            } else {
+                t("Compilando os pipelines", "Compiling the pipelines")
+            }
+            .into(),
         ));
-        ok &= step(plan, &["--used".as_ref()], "warm", &log, post)?;
+        ok &= step(plan, &args, "warm", &log, post)?;
     }
     // A step the driver ended making a pipeline: that pipeline's programs
     // are left out from the next start on (the next preparation goes past it).
@@ -153,6 +186,11 @@ fn step(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{}: {e}", plan.engine.display()))?;
+    STEP_PID.store(child.id(), Ordering::Relaxed);
+    if STOPPED.load(Ordering::Relaxed) {
+        // Stop came between two steps.
+        let _ = child.kill();
+    }
     post(Event::Progress { done: 0, total: 0 });
     if let Some(out) = child.stdout.take() {
         let mut log = log.try_clone().ok();
@@ -165,7 +203,58 @@ fn step(
         }
     }
     let status = child.wait().map_err(|e| e.to_string())?;
+    STEP_PID.store(0, Ordering::Relaxed);
+    if STOPPED.load(Ordering::Relaxed) {
+        return Err(STOPPED_TEXT.into());
+    }
     Ok(status.success())
+}
+
+/// The engine process of the current preparing step (0: none).
+static STEP_PID: AtomicU32 = AtomicU32::new(0);
+/// Stop was pressed: the steps end, and the next preparation goes on where
+/// this one was (`warm-done.txt`).
+static STOPPED: AtomicBool = AtomicBool::new(false);
+const STOPPED_TEXT: &str = "stopped";
+
+/// Whether a failure is the person's own Stop.
+pub fn is_stop(why: &str) -> bool {
+    why == STOPPED_TEXT
+}
+
+/// Ends the preparing step with every process it started (`warm` makes
+/// pipelines in processes of its own).
+pub fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+    let pid = STEP_PID.load(Ordering::Relaxed);
+    if pid != 0 {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// How many of the pipelines the game was seen creating are still to make
+/// for this engine and these settings, and how many there are: (left, known).
+/// None before a first session (nothing written down) or when the engine
+/// cannot say.
+pub fn shaders_left(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Option<(u64, u64)> {
+    if !cache.join(r"pipelines\known-pipelines.bin").is_file() {
+        return None;
+    }
+    let out = engine_command(engine, game, cfg, cache)
+        .args(["warm", "--count"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find_map(|l| l.strip_prefix("left "))?;
+    let (left, known) = line.split_once(" of ")?;
+    Some((left.trim().parse().ok()?, known.trim().parse().ok()?))
 }
 
 /// "progress 123 of 456".
@@ -176,6 +265,11 @@ fn progress(line: &str) -> Option<(u64, u64)> {
 }
 
 fn run(plan: &Plan, post: &impl Fn(Event)) {
+    // The saves of the shared data folder come here the first time.
+    if let Err(why) = crate::saves::Saves::for_game(&plan.game).adopt() {
+        post(Event::Failed(format!("{} {why}", settings::t("Não consegui copiar os saves:", "Could not copy the saves:"))));
+        return;
+    }
     // Diagnostic mode: everything of this session in a folder of its own.
     let session = if plan.cfg.diagnostic {
         match crate::diag::new_session() {

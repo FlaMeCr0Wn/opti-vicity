@@ -97,7 +97,7 @@ fn holds() -> bool {
 
 /// A whole file mapped into memory: read-only (the library's file) or
 /// writable (the file a save fills). Unmapped when dropped.
-struct Mapped {
+pub(super) struct Mapped {
     at: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
     len: usize,
     /// The file, for a mapping made by [`Mapped::open`] ([`holds`]): open
@@ -147,7 +147,7 @@ impl Mapped {
 
     /// As [`Mapped::open`]; `hold` says whether the file stays open with
     /// the mapping.
-    fn open_holding(path: &std::path::Path, hold: bool) -> Option<Mapped> {
+    pub(super) fn open_holding(path: &std::path::Path, hold: bool) -> Option<Mapped> {
         // Opened as the standard library opens a file to read: others may
         // read, write, rename and delete it meanwhile, so a save still
         // renames the new library over this one.
@@ -174,7 +174,7 @@ impl Mapped {
         Mapped::map(&file, len, true)
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(super) fn bytes(&self) -> &[u8] {
         // SAFETY: the view holds `len` readable bytes until dropped.
         unsafe { std::slice::from_raw_parts(self.at.Value.cast(), self.len) }
     }
@@ -563,15 +563,20 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
 
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
+/// `create` is given the driver's blob of it when the pack of prepared
+/// pipelines has one (`pack`), to put in its description (`CachedPSO`);
+/// with `None` it compiles.
 pub(crate) fn pipeline(
     name: &str,
     load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
-    create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     let wide = HSTRING::from(name);
     let Some(library) = library().filter(|_| !STATIC_SAMPLERS.get()) else {
+        // Not kept, not made from the pack (static samplers: see
+        // `with_static_samplers`).
         MADE.fetch_add(1, Ordering::Relaxed);
-        return create();
+        return create(None);
     };
     let began = std::time::Instant::now();
     let loaded = {
@@ -594,10 +599,19 @@ pub(crate) fn pipeline(
         }
         Err(e) => e,
     };
-    // Compiled outside any lock: compiles take up to seconds.
+    // Made from the pack of prepared pipelines, else compiled; outside any
+    // lock: compiles take up to seconds.
     let pso = {
         let _call = call("make", name);
-        create()?
+        match super::pack::make(name, &create) {
+            Some(pso) => pso,
+            None => {
+                let pso = create(None)?;
+                // (A `warm` process) its blob goes into the pack.
+                super::pack::keep(name, &pso);
+                pso
+            }
+        }
     };
     MADE.fetch_add(1, Ordering::Relaxed);
     crate::host::trail(|| {
@@ -734,6 +748,8 @@ pub(crate) fn save(now: bool) {
             early = used.len(),
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
+            from_pack = super::pack::FROM_PACK.load(Ordering::Relaxed),
+            pack_refused = super::pack::REFUSED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
             "host pipeline library saved"
         ),
@@ -900,7 +916,7 @@ mod tests {
                     looked.set(true);
                     Err(windows::core::Error::empty())
                 },
-                || Err(windows::core::Error::empty()),
+                |_| Err(windows::core::Error::empty()),
             );
             assert!(made.is_err());
             assert!(!looked.get(), "the library was asked");

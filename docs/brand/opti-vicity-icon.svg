@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="opti vicity">
+  <!-- opti vicity, the app icon: a rounded square of evening sky, the striped
+       sun setting into the sea, a palm each side. The launcher's build.rs
+       draws this same picture into the .exe icon (keep the two alike). -->
+  <defs>
+    <clipPath id="ovi-round"><rect width="256" height="256" rx="56"/></clipPath>
+    <linearGradient id="ovi-sky" x1="0" y1="0" x2="0" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4b2bb0"/><stop offset=".55" stop-color="#b8449e"/><stop offset=".75" stop-color="#f07a7f"/></linearGradient>
+    <linearGradient id="ovi-sun" x1="0" y1="80" x2="0" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe08a"/><stop offset=".6" stop-color="#ff9a6e"/><stop offset="1" stop-color="#ff5a8e"/></linearGradient>
+    <mask id="ovi-stripes"><rect width="256" height="256" fill="#fff"/>
+      <rect y="152" width="256" height="4" fill="#000"/><rect y="162" width="256" height="5" fill="#000"/>
+      <rect y="172" width="256" height="6" fill="#000"/><rect y="184" width="256" height="72" fill="#000"/></mask>
+    <path id="ovi-frond" d="M0 0C16-9 38-11 62 6L57 3 59 10 54 1.5 53 10 51 0 48 9 46-1.5 43 8 41-3 38 7 37-4.5 33 6 33-5.5 29 6 29-6.2 25 5.5 25-6.4 21 5 21-6 17 4 17-5.5 13 3.5 13-4.8 9 3 9-3.8 5 2.5 5-2.5 2 2Z"/>
+    <g id="ovi-tree" fill="#1d0733">
+      <path d="M0 0C-2-30 4-62 22-92" fill="none" stroke="#1d0733" stroke-width="8" stroke-linecap="round"/>
+      <g transform="translate(22 -92)">
+        <use href="#ovi-frond" transform="rotate(-62) scale(.62)"/>
+        <use href="#ovi-frond" transform="scale(-1 1) rotate(-60) scale(.6)"/>
+        <use href="#ovi-frond" transform="rotate(-100) scale(.5)"/>
+        <use href="#ovi-frond" transform="rotate(-24) scale(.9)"/>
+        <use href="#ovi-frond" transform="rotate(10)"/>
+        <use href="#ovi-frond" transform="rotate(40) scale(.92)"/>
+        <use href="#ovi-frond" transform="rotate(72) scale(.74)"/>
+        <use href="#ovi-frond" transform="scale(-1 1) rotate(-22) scale(.88)"/>
+        <use href="#ovi-frond" transform="scale(-1 1) rotate(12)"/>
+        <use href="#ovi-frond" transform="scale(-1 1) rotate(42) scale(.9)"/>
+        <use href="#ovi-frond" transform="scale(-1 1) rotate(74) scale(.72)"/>
+        <circle cx="-3" cy="4" r="3.2"/><circle cx="3" cy="5" r="3.2"/><circle cx="0" cy="8.5" r="2.8"/>
+        <circle r="4.5"/>
+      </g>
+    </g>
+  </defs>
+  <g clip-path="url(#ovi-round)">
+    <rect width="256" height="256" fill="url(#ovi-sky)"/>
+    <circle cx="128" cy="150" r="70" fill="url(#ovi-sun)" mask="url(#ovi-stripes)"/>
+    <!-- the sea, with the sun's reflection -->
+    <rect y="184" width="256" height="72" fill="#24083d"/>
+    <rect x="84" y="194" width="88" height="4" rx="2" fill="#ff7a8e" opacity=".55"/>
+    <rect x="102" y="205" width="52" height="4" rx="2" fill="#ff7a8e" opacity=".35"/>
+    <use href="#ovi-tree" transform="translate(60 188) scale(-.95 .95)"/>
+    <use href="#ovi-tree" transform="translate(196 188) scale(.95)"/>
+  </g>
+</svg>

@@ -1,9 +1,12 @@
 //! `gameinput.dll`: input devices from the host. Gamepads come from XInput
 //! (host slots 0-3); while none is connected, the keyboard drives one
 //! stand-in gamepad (`FALLBACK_BUTTONS`), and so does the mouse once it is
-//! taken (`host::mouse`: a click on the picture or F9; ported from Neptune).
-//! The keyboard is a device of its own too. A poll thread turns host state into readings (a new one per change)
-//! and runs device callbacks on connect and disconnect.
+//! taken (`host::mouse`: a click on the picture or F9; ported from Neptune,
+//! with its raw-input movement and wheel steps from Project Neptune VI 1.0.2).
+//! `VICTORY_KEYBOARD=0` keeps the keyboard and the mouse off the stand-in pad.
+//! The keyboard is a device of its own too. A poll thread turns host state
+//! into readings (a new one per change) and runs device callbacks on connect
+//! and disconnect.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
@@ -13,7 +16,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -62,28 +65,37 @@ const DEVICES: usize = PADS + 2;
 const HISTORY: usize = 256;
 const POLL: Duration = Duration::from_millis(8);
 
-/// The keyboard's stand-in gamepad (virtual key, button); README lists it.
-/// Sticks: W/A/S/D left, I/J/K/L right (and the taken mouse); triggers Z and
-/// C (and the mouse's right and left buttons). The first key of a button is
-/// the one scripted and automatic presses use.
-const FALLBACK_BUTTONS: [(u8, u32); 19] = [
+/// (Neptune) The key that is the stand-in pad's A: the space bar. Scripted and
+/// automatic A presses go in as this key, so it comes first among A's keys.
+const A_KEY: u8 = 0x20;
+
+/// The keyboard's stand-in gamepad (virtual key, button), as in Project
+/// Neptune VI 1.0.2; README lists it. Sticks: W/A/S/D left, I/J/K/L right
+/// (and the taken mouse); triggers E and C (and the mouse's right and left
+/// buttons, in [`fallback`]). The first key of a button is the one scripted
+/// and automatic presses use (`host::Host::keys`), so the order matters.
+const FALLBACK_BUTTONS: [(u8, u32); 20] = [
     (0x1B, MENU), // Esc
-    (0x09, VIEW), // Tab
-    (0x0D, A),    // Enter
-    (0x08, B),    // Backspace
+    // (Neptune) V is View and Tab is Y as well as the Y key.
+    (b'V', VIEW),
+    (A_KEY, A), // Space
+    (0x0D, A),  // Enter
+    (0x08, B),  // Backspace
     (b'X', X),
     (b'Y', Y),
+    (0x09, Y),  // Tab
     (0x26, UP), // arrows
     (0x28, DOWN),
     (0x25, LEFT),
     (0x27, RIGHT),
+    // (Neptune) Q and Z are the bumpers; E is the left trigger (in
+    // `fallback`), where the title's interact prompts are.
     (b'Q', LEFT_SHOULDER),
-    (b'E', RIGHT_SHOULDER),
+    (b'Z', RIGHT_SHOULDER),
     (b'F', LEFT_STICK),
     (b'H', RIGHT_STICK),
-    // (Neptune) The space bar is A too, Shift pushes the left stick in and
-    // Ctrl the right one (either side's key; devices report the sided keys).
-    (0x20, A), // Space
+    // (Neptune) Shift pushes the left stick in and Ctrl the right one (either
+    // side's key; devices report the sided keys only).
     (0xA0, LEFT_STICK),
     (0xA1, LEFT_STICK),
     (0xA2, RIGHT_STICK),
@@ -148,6 +160,132 @@ fn mouse() -> Mouse {
     }
 }
 
+/// (Neptune) The pointer is taken and hidden in the title's window right now
+/// (looking around); false while it is the user's own (before a click, after
+/// F9, Esc, Alt+Tab or the window losing focus). Our window procedure reads it
+/// to hide the cursor (`lifecycle::window_proc`).
+static POINTER_CAPTURED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn pointer_captured() -> bool {
+    POINTER_CAPTURED.load(Ordering::Relaxed)
+}
+
+/// (Neptune) Mouse movement from raw input not yet taken by a reading (device
+/// counts, right and down positive). Raw input keeps coming while the pointer
+/// is pinned in the middle of the picture, where its position no longer
+/// changes, and it is not lost when the pointer reaches the screen's edge
+/// between two readings, as a position-based reading would be.
+static RAW_DX: AtomicI32 = AtomicI32::new(0);
+static RAW_DY: AtomicI32 = AtomicI32::new(0);
+/// (Neptune) Raw mouse input is registered for the title's window; without it
+/// movement falls back to the pointer's distance from the picture's middle.
+static RAW_MOUSE: AtomicBool = AtomicBool::new(false);
+/// (Neptune) The title's top-level window, the one raw input is registered for.
+static TITLE_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// (Neptune) Wheel delta the title's window received (`WM_MOUSEWHEEL`), in
+/// 1/120 notches.
+static WHEEL: AtomicI32 = AtomicI32::new(0);
+
+/// (Neptune) Called by our window procedure for every wheel message. While the
+/// F1 options menu is shown the title sees no mouse, so the wheel is dropped.
+pub(crate) fn mouse_wheel(delta: i16) {
+    if victory_gpu::menu::input_blocked() {
+        return;
+    }
+    WHEEL.fetch_add(i32::from(delta), Ordering::Relaxed);
+}
+
+/// (Neptune) Whole notches received since the last call; a partial one (a
+/// smooth-scrolling wheel or touchpad) stays for the next.
+fn wheel_notches() -> i32 {
+    whole_notches(&WHEEL)
+}
+
+fn whole_notches(wheel: &AtomicI32) -> i32 {
+    let mut notches = 0;
+    let _ = wheel.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        notches = v / 120;
+        Some(v - notches * 120)
+    });
+    notches
+}
+
+/// (Neptune) A notch is held on the D-pad this long, so a title reading the
+/// pad once a frame sees it, then released this long before the next one, so
+/// it sees two presses rather than one long one.
+const WHEEL_PRESS: Duration = Duration::from_millis(80);
+const WHEEL_GAP: Duration = Duration::from_millis(60);
+/// (Neptune) Notches queued at most, so a fast spin does not keep scrolling for
+/// seconds after the wheel stops.
+const WHEEL_QUEUE: i32 = 6;
+
+/// (Neptune) Each wheel notch as one D-pad press: up for a notch away from the
+/// user. The title reads no mouse, so this is how its menus scroll with the
+/// wheel.
+#[derive(Default)]
+struct WheelSteps {
+    pending: i32,
+    pressed: Option<(u32, Instant)>,
+    released: Option<Instant>,
+}
+
+impl WheelSteps {
+    /// The D-pad button held at `now`, after adding `notches`.
+    fn buttons(&mut self, notches: i32, now: Instant) -> u32 {
+        self.pending = (self.pending + notches).clamp(-WHEEL_QUEUE, WHEEL_QUEUE);
+        if let Some((button, since)) = self.pressed {
+            if now.duration_since(since) < WHEEL_PRESS {
+                return button;
+            }
+            self.pressed = None;
+            self.released = Some(now);
+        }
+        if self.pending == 0 || self.released.is_some_and(|at| now.duration_since(at) < WHEEL_GAP) {
+            return 0;
+        }
+        let button = if self.pending > 0 { UP } else { DOWN };
+        self.pending -= self.pending.signum();
+        self.pressed = Some((button, now));
+        button
+    }
+}
+
+static WHEEL_STEPS: Mutex<WheelSteps> =
+    Mutex::new(WheelSteps { pending: 0, pressed: None, released: None });
+
+/// (Neptune) `VICTORY_KEYBOARD=0`: the keyboard and the mouse feed nothing to
+/// the stand-in pad, for players who use a controller only and do not want a
+/// stray key or click to reach the game (the keyboard device itself still
+/// reports its keys). Default on.
+static KEYBOARD_FEEDS_PAD: LazyLock<bool> =
+    LazyLock::new(|| std::env::var("VICTORY_KEYBOARD").map_or(true, |v| v.trim() != "0"));
+
+/// (Neptune) The stand-in pad: the keyboard's and the mouse's state by
+/// [`fallback`] when `keyboard` is on, at rest otherwise.
+fn stand_in(keys: &[KeyState], mouse: Mouse, keyboard: bool) -> PadState {
+    if keyboard { fallback(keys, mouse) } else { PadState::default() }
+}
+
+/// The stand-in pad as the poll sees it now: keys, the mouse and the wheel's
+/// steps, or with `VICTORY_KEYBOARD=0` none of those (the mouse is then never
+/// taken and the wheel steps nothing). The auto inputs (`VICTORY_AUTO_A`,
+/// `VICTORY_AUTO_INPUT`) still press their buttons then: they come from no
+/// user's keyboard, and an unattended run must not stop because of the
+/// setting. With the keyboard on they arrive as keys (`host::Host::keys`).
+fn stand_in_now(keys: &[KeyState]) -> PadState {
+    if !*KEYBOARD_FEEDS_PAD {
+        wheel_notches();
+        let mut pad = stand_in(keys, Mouse::default(), false);
+        pad.buttons |= auto_buttons();
+        return pad;
+    }
+    let mut pad = stand_in(keys, mouse(), true);
+    let mut wheel = lock(&WHEEL_STEPS);
+    pad.buttons |= wheel.buttons(wheel_notches(), Instant::now());
+    pad
+}
+
 fn fallback(keys: &[KeyState], mouse: Mouse) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
@@ -161,7 +299,9 @@ fn fallback(keys: &[KeyState], mouse: Mouse) -> PadState {
             .iter()
             .filter(|(vk, _)| on(*vk) != 0.0)
             .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: f32::max(on(b'Z'), f32::from(u8::from(mouse.right))),
+        // (Neptune) E interacts: the title's interact prompts are the left
+        // trigger. It was Z, now the right bumper.
+        left_trigger: f32::max(on(b'E'), f32::from(u8::from(mouse.right))),
         right_trigger: f32::max(on(b'C'), f32::from(u8::from(mouse.left))),
         left_x: on(b'D') - on(b'A'),
         left_y: on(b'W') - on(b'S'),
@@ -412,7 +552,7 @@ unsafe impl Sync for Hub {}
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// `VICTORY_AUTO_A=<seconds>` (from Neptune): for that long after the start,
-/// Enter (the stand-in pad's A) is down for a quarter of a second in every
+/// the stand-in pad's A (its key, Space) is down for a quarter of a second in every
 /// four, whether or not the window has focus, so an unattended launch gets
 /// through the title's "press A" screens. 0 (the default) is off.
 static AUTO_A: LazyLock<u64> = LazyLock::new(|| {
@@ -444,16 +584,17 @@ const GIVE_UP_MS: u64 = 180_000;
 /// A button by its pad name or its stand-in key's name.
 fn button_named(name: &str) -> Option<u32> {
     Some(match name.to_ascii_lowercase().as_str() {
-        "a" | "enter" => A,
+        "a" | "enter" | "space" => A,
         "b" | "backspace" => B,
         "x" => X,
-        "y" => Y,
+        // (Neptune) Tab is Y and V is View on the stand-in pad.
+        "y" | "tab" => Y,
         "up" | "arrowup" => UP,
         "down" | "arrowdown" => DOWN,
         "left" | "arrowleft" => LEFT,
         "right" | "arrowright" => RIGHT,
         "start" | "menu" | "esc" | "escape" => MENU,
-        "back" | "view" | "tab" => VIEW,
+        "back" | "view" | "v" => VIEW,
         "lb" => LEFT_SHOULDER,
         "rb" => RIGHT_SHOULDER,
         _ => return None,
@@ -806,7 +947,6 @@ fn scripted_now(elapsed_ms: u64) -> u32 {
 }
 
 /// Pad buttons the auto inputs hold now (`VICTORY_AUTO_A`, `VICTORY_AUTO_INPUT`).
-#[cfg_attr(not(windows), allow(dead_code))]
 fn auto_buttons() -> u32 {
     let elapsed = START.elapsed();
     let a = if *AUTO_A > 0 && auto_a_pressed(elapsed, *AUTO_A) { A } else { 0 };
@@ -920,7 +1060,7 @@ impl State {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(fallback(&keys, mouse()), merged);
+            let pad = pads.into_iter().flatten().fold(stand_in_now(&keys), merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
@@ -929,7 +1069,12 @@ impl State {
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys, mouse())));
+        if any_pad {
+            // No stand-in pad: wheel notches go nowhere, rather than coming
+            // out as a burst of D-pad steps once the host pad is gone.
+            wheel_notches();
+        }
+        let fallback = (!any_pad).then(|| Value::Pad(stand_in_now(&keys)));
         self.update(devices, FALLBACK, fallback, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1549,12 +1694,20 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use host::{raw_input, watch_raw_mouse};
+
 /// Host input: XInput pads, the keyboard while our process has focus.
 #[cfg(windows)]
 mod host {
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+        RID_INPUT, RIM_TYPEMOUSE, RegisterRawInputDevices,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
     };
@@ -1663,7 +1816,8 @@ mod host {
             // with no pad connected, the stand-in pad (`State::poll`).
             // Each button goes in as its stand-in key, which `fallback` maps
             // back to the same pad button (Down is the pad's D-pad Down).
-            // Only a button's first key (A is Enter and Space).
+            // Only a button's first key: A goes in as Space (`A_KEY`), not
+            // Enter, as in Neptune.
             let auto = super::auto_buttons();
             let mut seen = 0;
             for &(vk, button) in &super::FALLBACK_BUTTONS {
@@ -1697,7 +1851,7 @@ mod host {
     /// Debugging aid: `VICTORY_KEYS=<seconds>:<key>,...` holds each key for
     /// 0.2 s that long after input starts (`<from>-<to>:<key>`: all that
     /// time), with or without focus. A key is a
-    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
+    /// letter, a digit, or `Space`, `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
     fn scripted() -> Vec<u8> {
         static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, u8)>)> = LazyLock::new(|| {
@@ -1705,6 +1859,7 @@ mod host {
             let keys = list.split(',').filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
                 let vk = match key.trim() {
+                    "Space" => A_KEY,
                     "Enter" => 0x0D,
                     "Esc" => 0x1B,
                     "Tab" => 0x09,
@@ -1740,29 +1895,33 @@ mod host {
     /// picture (or F9) takes it: from then the buttons are the triggers and
     /// its movement since the last reading is a stick (smoothed over a few
     /// readings; `VICTORY_MOUSE` scales it, default 1), and it is hidden and
-    /// put back at the picture's middle after each reading. F9 lets it go,
-    /// and so does the window losing focus; it is not taken again before the
-    /// next click on the picture. `VICTORY_MOUSE=0` leaves the mouse alone.
+    /// put back at the picture's middle after each reading. Its movement comes
+    /// from raw input (Neptune) once the title's window has it
+    /// (`watch_raw_mouse`), else from the pointer's distance from the middle.
+    /// F9 lets it go, and so do Esc (the title's menu; Neptune), the window
+    /// losing focus (Alt+Tab) and the F1 options menu; it is not taken again
+    /// before the next click on the picture (or F9). `VICTORY_MOUSE=0` leaves
+    /// the mouse alone.
     pub(super) fn mouse() -> Mouse {
-        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
-        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+        use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+        use windows_sys::Win32::Foundation::{LRESULT, POINT, WPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CallWindowProcW, GWLP_WNDPROC, GetCursorPos, GetWindowInfo, GetWindowLongPtrW, SetCursor,
             SetCursorPos, SetWindowLongPtrW, WINDOWINFO, WNDPROC,
         };
-        /// The pointer is taken: the window shows no cursor over its picture.
-        static TAKEN: AtomicBool = AtomicBool::new(false);
         /// The window whose procedure `hidden` stands before, and that procedure.
         static BEFORE: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
         /// Stands before the window's own procedure: no cursor over the
-        /// picture while the pointer is taken.
+        /// picture while the pointer is taken. Our procedure in front of the
+        /// title's window (`lifecycle::window_proc`) does the same; this one
+        /// also covers a foreground window of ours that it does not hook.
         unsafe extern "system" fn hidden(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             const WM_SETCURSOR: u32 = 0x20;
             const HTCLIENT: isize = 1;
             // SAFETY: no cursor is a valid cursor; `BEFORE[1]` is the procedure the
             // window had, stored before ours was set.
             unsafe {
-                if message == WM_SETCURSOR && TAKEN.load(Relaxed) && (l & 0xffff) == HTCLIENT {
+                if message == WM_SETCURSOR && pointer_captured() && (l & 0xffff) == HTCLIENT {
                     SetCursor(std::ptr::null_mut());
                     return 1;
                 }
@@ -1773,6 +1932,9 @@ mod host {
         struct Held {
             taken: bool,
             f9: bool,
+            /// (Neptune) Esc at the last reading: it lets the pointer go for the
+            /// title's menu.
+            esc: bool,
             fresh: bool,
             /// The left button at the last reading.
             left: bool,
@@ -1784,6 +1946,7 @@ mod host {
         static HELD: Mutex<Held> = Mutex::new(Held {
             taken: false,
             f9: false,
+            esc: false,
             fresh: true,
             left: false,
             click: false,
@@ -1793,18 +1956,28 @@ mod host {
         static SCALE: LazyLock<f32> = LazyLock::new(|| {
             std::env::var("VICTORY_MOUSE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1.0)
         });
+        /// (Neptune) The pointer is the user's own again: shown, and its raw
+        /// movement no longer counted.
+        fn let_go() {
+            POINTER_CAPTURED.store(false, Relaxed);
+        }
         if *SCALE == 0.0 {
             return Mouse::default();
         }
-        // The F1 options menu is shown: the title sees no mouse (the pointer stays as it is).
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        // The F1 options menu is shown: the title sees no mouse (the pointer
+        // stays as it is). Movement made meanwhile is dropped, so the camera
+        // does not jump when the menu closes.
         if victory_gpu::menu::input_blocked() {
+            (held.fresh, held.x, held.y) = (true, 0.0, 0.0);
+            RAW_DX.store(0, Relaxed);
+            RAW_DY.store(0, Relaxed);
             return Mouse::default();
         }
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
         if !focused() {
             (held.taken, held.fresh, held.x, held.y) = (false, true, 0.0, 0.0);
             (held.left, held.click) = (false, false);
-            TAKEN.store(false, Relaxed);
+            let_go();
             return Mouse::default();
         }
         // SAFETY: plain queries, a pointer move inside our own window, and our
@@ -1815,18 +1988,25 @@ mod host {
                 (held.taken, held.fresh, held.x, held.y) = (!held.taken, true, 0.0, 0.0);
             }
             held.f9 = f9;
+            // (Neptune) Esc opens the title's menu: the pointer is the user's
+            // there, and a click on the picture takes it back.
+            let esc = GetAsyncKeyState(0x1B) < 0;
+            if esc && !held.esc && held.taken {
+                (held.taken, held.fresh, held.x, held.y) = (false, true, 0.0, 0.0);
+            }
+            held.esc = esc;
             let hwnd = GetForegroundWindow();
             let mut info: WINDOWINFO = std::mem::zeroed();
             info.cbSize = size_of::<WINDOWINFO>() as u32;
             let mut at = POINT { x: 0, y: 0 };
             if GetWindowInfo(hwnd, &mut info) == 0 || GetCursorPos(&mut at) == 0 {
-                TAKEN.store(false, Relaxed);
+                let_go();
                 return Mouse::default();
             }
             let picture = info.rcClient;
             let (left, right) = (GetAsyncKeyState(0x01) < 0, GetAsyncKeyState(0x02) < 0);
             if !held.taken {
-                TAKEN.store(false, Relaxed);
+                let_go();
                 let over =
                     at.x >= picture.left && at.x < picture.right && at.y >= picture.top && at.y < picture.bottom;
                 let clicked = left && !held.left && over;
@@ -1839,7 +2019,7 @@ mod host {
             held.left = left;
             held.click &= left;
             let left = left && !held.click;
-            if !TAKEN.swap(true, Relaxed) && BEFORE[0].load(Relaxed) == 0 {
+            if !POINTER_CAPTURED.swap(true, Relaxed) && BEFORE[0].load(Relaxed) == 0 {
                 let own = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
                 if own != 0 {
                     BEFORE[1].store(own, Relaxed);
@@ -1849,7 +2029,18 @@ mod host {
             }
             let middle = ((picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2);
             // (the first reading after it is taken: where the pointer was says nothing)
-            let (dx, dy) = if held.fresh { (0, 0) } else { (at.x - middle.0, at.y - middle.1) };
+            // (Neptune) With raw input the movement comes from the device: it
+            // is not cut short where the pointer meets the screen's edge
+            // between readings, and it does not depend on the pointer being
+            // put back. Taken either way, so none is left over for later.
+            let raw = (RAW_DX.swap(0, Relaxed), RAW_DY.swap(0, Relaxed));
+            let (dx, dy) = if held.fresh {
+                (0, 0)
+            } else if RAW_MOUSE.load(Relaxed) {
+                raw
+            } else {
+                (at.x - middle.0, at.y - middle.1)
+            };
             held.fresh = false;
             SetCursorPos(middle.0, middle.1);
             // About 8 pixels a reading (1000 a second) is the stick at its end.
@@ -1862,6 +2053,56 @@ mod host {
                 x: held.x.clamp(-1.0, 1.0),
                 y: (-held.y).clamp(-1.0, 1.0),
             }
+        }
+    }
+
+    /// (Neptune) Asks for raw mouse input on the title's window (its first
+    /// top-level one): movement then keeps coming as device counts, whatever
+    /// the pointer does. Called by `lifecycle::hook`.
+    pub(crate) fn watch_raw_mouse(hwnd: HWND) {
+        if RAW_MOUSE.load(Ordering::Relaxed) {
+            return;
+        }
+        TITLE_WINDOW.store(hwnd as isize, Ordering::Relaxed);
+        // Generic desktop page, mouse usage. No flags: delivered only while the
+        // window is in front, and the ordinary mouse messages keep coming.
+        let device = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: 0, hwndTarget: hwnd };
+        // SAFETY: one device description of ours.
+        if unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) } != 0 {
+            RAW_MOUSE.store(true, Ordering::Relaxed);
+            tracing::info!("gameinput: raw mouse input on the title's window");
+        } else {
+            tracing::warn!(error = %std::io::Error::last_os_error(), "gameinput: no raw mouse input");
+        }
+    }
+
+    /// (Neptune) Adds the movement of one `WM_INPUT` message while the pointer
+    /// is taken; movement while it is the user's own is not the camera's.
+    pub(crate) fn raw_input(lparam: LPARAM) {
+        if !pointer_captured() {
+            return;
+        }
+        let mut raw = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        // SAFETY: room for one input; the handle is the message's.
+        let got = unsafe {
+            GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                (&raw mut raw).cast(),
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        if got == 0 || got == u32::MAX || raw.header.dwType != RIM_TYPEMOUSE {
+            return;
+        }
+        // SAFETY: a mouse input, by its header.
+        let mouse = unsafe { raw.data.mouse };
+        // Absolute positions (remote desktop, tablets) are not movement.
+        if mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0 {
+            RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
+            RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
         }
     }
 
@@ -2153,6 +2394,121 @@ mod tests {
         release(r);
         // A keyboard reading is no gamepad reading.
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
+    }
+
+    /// (Neptune) The stand-in pad of Project Neptune VI 1.0.2, key by key.
+    #[test]
+    fn the_stand_in_pad_has_neptunes_key_map() {
+        let press = |vks: &[u8]| {
+            let keys: Vec<KeyState> = vks.iter().map(|&vk| key(vk)).collect();
+            fallback(&keys, Mouse::default())
+        };
+        let buttons = [
+            (A_KEY, A),
+            (0x0D, A), // Enter
+            (0x08, B), // Backspace
+            (b'X', X),
+            (b'Y', Y),
+            (0x09, Y), // Tab
+            (b'V', VIEW),
+            (0x1B, MENU), // Esc
+            (0x26, UP),
+            (0x28, DOWN),
+            (0x25, LEFT),
+            (0x27, RIGHT),
+            (b'Q', LEFT_SHOULDER),
+            (b'Z', RIGHT_SHOULDER),
+            (0xA0, LEFT_STICK), // Shift, either side
+            (0xA1, LEFT_STICK),
+            (0xA2, RIGHT_STICK), // Ctrl, either side
+            (0xA3, RIGHT_STICK),
+            (b'F', LEFT_STICK),
+            (b'H', RIGHT_STICK),
+        ];
+        for (vk, button) in buttons {
+            assert_eq!(press(&[vk]), PadState { buttons: button, ..Default::default() }, "key {vk:#04x}");
+        }
+        // E and C are the triggers, and no button.
+        assert_eq!(press(b"E"), PadState { left_trigger: 1.0, ..Default::default() });
+        assert_eq!(press(b"C"), PadState { right_trigger: 1.0, ..Default::default() });
+        // W/A/S/D the left stick, I/J/K/L the right one.
+        let sticks = press(b"WDKJ");
+        assert_eq!((sticks.left_x, sticks.left_y, sticks.right_x, sticks.right_y), (1.0, 1.0, -1.0, -1.0));
+        let sticks = press(b"SAIL");
+        assert_eq!((sticks.left_x, sticks.left_y, sticks.right_x, sticks.right_y), (-1.0, -1.0, 1.0, 1.0));
+        // The mouse: right button the left trigger, left button the right
+        // trigger, movement the right stick.
+        let mouse = Mouse { left: true, right: false, x: 0.5, y: -0.25 };
+        assert_eq!(
+            fallback(&[], mouse),
+            PadState { right_trigger: 1.0, right_x: 0.5, right_y: -0.25, ..Default::default() }
+        );
+        let mouse = Mouse { left: false, right: true, x: 0.0, y: 0.0 };
+        assert_eq!(fallback(&[], mouse), PadState { left_trigger: 1.0, ..Default::default() });
+        // Scripted and automatic presses use each button's first key: A is Space.
+        let first = |button: u32| FALLBACK_BUTTONS.iter().find(|(_, b)| *b == button).map(|(vk, _)| *vk);
+        assert_eq!(first(A), Some(A_KEY));
+        assert_eq!(first(VIEW), Some(b'V'));
+        // Script names follow the map: Tab is Y, V is View.
+        assert_eq!(button_named("tab"), Some(Y));
+        assert_eq!(button_named("Y"), Some(Y));
+        assert_eq!(button_named("v"), Some(VIEW));
+        assert_eq!(button_named("view"), Some(VIEW));
+        assert_eq!(button_named("back"), Some(VIEW));
+        assert_eq!(button_named("space"), Some(A));
+    }
+
+    #[test]
+    fn keyboard_off_leaves_the_stand_in_pad_at_rest() {
+        let keys = [b'W', A_KEY, b'E'].map(|vk| KeyState { virtual_key: vk, ..Default::default() });
+        let mouse = Mouse { left: true, right: true, x: 0.5, y: -0.25 };
+        assert_eq!(stand_in(&keys, mouse, false), PadState::default());
+        let on = stand_in(&keys, mouse, true);
+        assert_eq!(on, fallback(&keys, mouse));
+        assert!(on.buttons & A != 0 && on.left_y == 1.0 && on.left_trigger == 1.0 && on.right_x == 0.5);
+    }
+
+    #[test]
+    fn each_wheel_notch_is_one_d_pad_press() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut wheel = WheelSteps::default();
+        assert_eq!(wheel.buttons(0, at(0)), 0);
+        // Two notches away from the user: Up, let go, Up again, then nothing.
+        assert_eq!(wheel.buttons(2, at(0)), UP);
+        assert_eq!(wheel.buttons(0, at(79)), UP);
+        assert_eq!(wheel.buttons(0, at(80)), 0, "released after the press");
+        assert_eq!(wheel.buttons(0, at(139)), 0, "the gap between two presses");
+        assert_eq!(wheel.buttons(0, at(140)), UP);
+        assert_eq!(wheel.buttons(0, at(220)), 0);
+        assert_eq!(wheel.buttons(0, at(400)), 0, "no notch left");
+        // A notch towards the user is Down.
+        assert_eq!(wheel.buttons(-1, at(500)), DOWN);
+        assert_eq!(wheel.buttons(0, at(580)), 0);
+        // A fast spin queues at most `WHEEL_QUEUE` presses.
+        let mut wheel = WheelSteps::default();
+        let mut presses = 0;
+        let mut was = 0;
+        for ms in 0..5000 {
+            let now = wheel.buttons(if ms == 0 { 40 } else { 0 }, at(ms));
+            if now == UP && was == 0 {
+                presses += 1;
+            }
+            was = now;
+        }
+        assert_eq!(presses, WHEEL_QUEUE);
+    }
+
+    #[test]
+    fn the_wheel_counts_whole_notches_and_keeps_the_rest() {
+        // A wheel of its own: the shared one is drained by every test's poll.
+        let wheel = AtomicI32::new(120 * 2 + 60);
+        assert_eq!(whole_notches(&wheel), 2);
+        wheel.fetch_add(60, Ordering::Relaxed);
+        assert_eq!(whole_notches(&wheel), 1);
+        wheel.fetch_add(-240, Ordering::Relaxed);
+        assert_eq!(whole_notches(&wheel), -2);
+        assert_eq!(whole_notches(&wheel), 0);
     }
 
     #[test]
