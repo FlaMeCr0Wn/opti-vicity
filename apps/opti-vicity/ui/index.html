@@ -49,32 +49,32 @@
   .bg,.hero,.dock{transition:filter .45s var(--ease)}
 
   /* Top bar: the brand, the version, the tools and the gear. */
-  .brand{position:absolute;left:28px;top:22px;z-index:5;display:flex;align-items:center;gap:8px;
+  .brand{position:absolute;left:28px;top:25px;z-index:5;display:flex;align-items:center;gap:7px;
     animation:slideIn .7s var(--ease) both .35s}
   @keyframes slideIn{from{opacity:0;transform:translateX(-12px)}}
-  .brand svg{width:30px;height:24px;filter:drop-shadow(0 2px 8px rgba(40,0,60,.35))}
-  .brand b{font-weight:700;font-size:15px;letter-spacing:.02em;text-shadow:0 2px 10px rgba(40,0,60,.35)}
+  .brand svg{width:25px;height:20px;filter:drop-shadow(0 2px 8px rgba(40,0,60,.35))}
+  .brand b{font-weight:700;font-size:13px;letter-spacing:.02em;text-shadow:0 2px 10px rgba(40,0,60,.35)}
   .ver{position:absolute;left:30px;bottom:14px;font-size:11px;color:rgba(255,255,255,.55);z-index:5}
-  .tools{position:absolute;right:22px;top:16px;z-index:5;display:flex;gap:6px;animation:fadeDown .8s var(--ease) both .2s}
-  .tools button{position:relative;width:42px;height:42px;border-radius:50%;border:0;background:transparent;color:#fff;cursor:pointer;
+  .tools{position:absolute;right:20px;top:18px;z-index:5;display:flex;gap:2px;align-items:center;animation:fadeDown .8s var(--ease) both .2s}
+  .tools button{position:relative;width:36px;height:36px;border-radius:50%;border:0;background:transparent;color:#fff;cursor:pointer;
     display:grid;place-items:center;transition:background .25s,transform .35s var(--spring)}
   .tools button:hover{background:rgba(255,255,255,.16);transform:translateY(-1px)}
   .tools button:active{transform:scale(.92)}
   .tools button.on{background:rgba(255,255,255,.22)}
-  .tools svg{filter:drop-shadow(0 2px 6px rgba(40,0,60,.4))}
+  .tools svg{width:19px;height:19px;filter:drop-shadow(0 2px 6px rgba(40,0,60,.4))}
   .tools .gear svg{transition:transform .8s var(--ease);transform-origin:50% 50%}
   .tools .gear:hover svg{transform:rotate(90deg)}
   /* The window's own buttons (the window has no title bar), after the gear
      and a hairline: the same round, see-through buttons, a little smaller;
      close warms to the logo's pink. */
-  .tools .vsep{width:1px;height:18px;align-self:center;margin:0 6px 0 4px;background:rgba(255,255,255,.32)}
-  .tools .wb{width:34px;height:34px;align-self:center}
-  .tools .wb svg{width:14px;height:14px;filter:drop-shadow(0 1px 4px rgba(40,0,60,.45))}
+  .tools .vsep{width:1px;height:16px;align-self:center;margin:0 6px 0 6px;background:rgba(255,255,255,.32)}
+  .tools .wb{width:30px;height:30px;align-self:center}
+  .tools .wb svg{width:12px;height:12px;filter:drop-shadow(0 1px 4px rgba(40,0,60,.45))}
   .tools .wb.close:hover{background:linear-gradient(135deg,#f0469f,#ff6f8a);box-shadow:0 4px 16px rgba(240,70,159,.45)}
-  .tip{position:absolute;top:48px;right:0;white-space:nowrap;background:rgba(30,26,40,.92);padding:5px 10px;border-radius:8px;font-size:12px;
+  .tip{position:absolute;top:42px;right:0;white-space:nowrap;background:rgba(30,26,40,.92);padding:5px 10px;border-radius:8px;font-size:12px;
     opacity:0;transform:translateY(-4px);pointer-events:none;transition:.2s var(--ease)}
   .tools button:hover .tip{opacity:1;transform:none}
-  .dot{position:absolute;top:6px;right:6px;width:9px;height:9px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px rgba(60,20,80,.6);
+  .dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px rgba(60,20,80,.6);
     animation:ping 1.8s ease-out infinite}
   @keyframes ping{0%{box-shadow:0 0 0 0 rgba(255,207,92,.7)}100%{box-shadow:0 0 0 9px rgba(255,207,92,0)}}
 
