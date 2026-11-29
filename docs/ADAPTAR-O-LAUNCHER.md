@@ -107,6 +107,11 @@ Tudo em `src/preload.rs`, chamado de `work.rs`:
    (`warm-done.txt`), então só os novos são compilados ("Preparando os shaders novos"). Sem isso eles
    só seriam compilados se a pessoa apertasse Preparar, e travariam na primeira visita.
 
+A preparação roda com **prioridade abaixo do normal** (`BELOW_NORMAL_PRIORITY_CLASS` em `work::step`;
+os processos de cada pipeline herdam): usa a CPU que sobra, mas a página e o vídeo de fundo seguem
+fluidos. A página agrupa as mensagens de progresso (no máximo ~10 por segundo) e só refaz o contorno
+da pílula quando o tamanho dela muda.
+
 Todos aparecem na página: etapas na pílula e "Arquivos pré-carregados na memória" na aba Shaders.
 Testes: `cargo test --release -p opti-vicity` (inclui os de `preload.rs`).
 

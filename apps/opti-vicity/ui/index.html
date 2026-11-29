@@ -634,7 +634,6 @@ function meter(text, pct, o = {}){
   const t = $('mTrack');
   t.classList.toggle('indet', !!o.indet);
   t.style.setProperty('--pn', Math.max(0, Math.min(100, pct || 0)));
-  pillPath();
   const under = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
   const pctTxt = !loading && pct != null && !o.ok && !o.indet && pct > 0 ? ` · ${pct}%` : '';
   // One line only: while preparing the step, count and time; otherwise the
@@ -675,6 +674,10 @@ function pillPath(){
   // the stroke lies on the pill's edge itself, a hair past it, so no white
   // shows outside it.
   const r = $('playBtn').getBoundingClientRect(), pad = 3, sw = 3.4;
+  // (Only when the pill's size changed: 240 pieces to lay again.)
+  const size = `${r.width.toFixed(2)}x${r.height.toFixed(2)}`;
+  if (pillPath.size === size) return;
+  pillPath.size = size;
   const w = r.width + 2 * pad, h = r.height + 2 * pad, m = pad + sw / 2 - .3, R = h / 2 - m;
   const svg = $('mTrack').querySelector('svg');
   svg.style.width = w + 'px'; svg.style.height = h + 'px';
@@ -855,6 +858,19 @@ function onMessage(m){
   else if (m.t === 'ram') { R = m; renderRam(); }
   else if (m.t === 'phase') { W = {text: m.text, indet: true}; stepFrom(m.text); renderMeter(); renderFirst(); }
   else if (m.t === 'progress') {
+    // Many lines a second while the shaders are made: the latest is kept
+    // and drawn at most ten times a second (the page and its video stay smooth).
+    PENDING = m;
+    if (!PTIMER) PTIMER = setTimeout(() => { PTIMER = 0; const p = PENDING; PENDING = null; if (p) onProgress(p); }, 100);
+  }
+  else if (m.t === 'status') { const s = $('status'); s.className = 'status ' + (m.tone || 'muted'); s.textContent = m.text; stepFrom(m.text); renderFirst(); }
+  else if (m.t === 'saves') renderSaves(m);
+  else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
+  else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
+}
+let PENDING = null, PTIMER = 0;
+function onProgress(m){
+  {
     // The count goes inside the bar; a run of every shader also says the
     // disk it will take (the pack of prepared pipelines).
     const all = /todos os shaders|every shader/.test(m.phase || '');
@@ -863,10 +879,6 @@ function onMessage(m){
       : {text: m.phase, indet: true};
     renderMeter();
   }
-  else if (m.t === 'status') { const s = $('status'); s.className = 'status ' + (m.tone || 'muted'); s.textContent = m.text; stepFrom(m.text); renderFirst(); }
-  else if (m.t === 'saves') renderSaves(m);
-  else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
-  else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
 }
 if (host) host.addEventListener('message', e => onMessage(e.data));
 

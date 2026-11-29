@@ -13,6 +13,11 @@ use crate::settings::{self, Config, t};
 
 /// No console window for the engine (its children share the hidden one).
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The preparing steps run below normal priority (their own processes for
+/// each pipeline inherit it): they still take every core no one else wants,
+/// but the launcher's page and its background video keep theirs, so the
+/// window stays smooth while the shaders are made.
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 pub enum Event {
     /// The current step, shown above the bar.
@@ -210,6 +215,7 @@ fn step(
 ) -> Result<bool, String> {
     let mut cmd = engine(plan);
     cmd.arg(command).args(args).env("VICTORY_PROGRESS", "1");
+    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     cmd.stdout(Stdio::piped());
     cmd.stderr(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
     let mut child = cmd
