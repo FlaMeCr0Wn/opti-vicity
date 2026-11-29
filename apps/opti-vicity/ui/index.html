@@ -62,8 +62,24 @@
   .tools button:active{transform:scale(.92)}
   .tools button.on{background:rgba(255,255,255,.22)}
   .tools svg{filter:drop-shadow(0 2px 6px rgba(40,0,60,.4))}
-  .tools .gear svg{transition:transform .8s var(--ease)}
+  .tools .gear svg{transition:transform .8s var(--ease);transform-origin:50% 50%}
   .tools .gear:hover svg{transform:rotate(90deg)}
+  /* The window's own buttons (the window has no title bar), after the gear
+     and a hairline: the same round, see-through buttons, a little smaller;
+     close warms to the logo's pink. */
+  .tools .vsep{width:1px;height:18px;align-self:center;margin:0 6px 0 4px;background:rgba(255,255,255,.32)}
+  .tools .wb{width:34px;height:34px;align-self:center}
+  .tools .wb svg{width:14px;height:14px;filter:drop-shadow(0 1px 4px rgba(40,0,60,.45))}
+  .tools .wb.close:hover{background:linear-gradient(135deg,#f0469f,#ff6f8a);box-shadow:0 4px 16px rgba(240,70,159,.45)}
+  .tools .wb .rs{display:none}
+  .win.max .tools .wb .mx{display:none} .win.max .tools .wb .rs{display:block}
+  /* The edges move the window's sides (resize); invisible strips. */
+  .edge{position:absolute;z-index:40}
+  .edge-top{top:0;left:8px;right:8px;height:5px;cursor:ns-resize} .edge-bottom{bottom:0;left:8px;right:8px;height:5px;cursor:ns-resize}
+  .edge-left{left:0;top:8px;bottom:8px;width:5px;cursor:ew-resize} .edge-right{right:0;top:8px;bottom:8px;width:5px;cursor:ew-resize}
+  .edge-tl{left:0;top:0;width:8px;height:8px;cursor:nwse-resize} .edge-tr{right:0;top:0;width:8px;height:8px;cursor:nesw-resize}
+  .edge-bl{left:0;bottom:0;width:8px;height:8px;cursor:nesw-resize} .edge-br{right:0;bottom:0;width:8px;height:8px;cursor:nwse-resize}
+  .win.max .edge{display:none}
   .tip{position:absolute;top:48px;right:0;white-space:nowrap;background:rgba(30,26,40,.92);padding:5px 10px;border-radius:8px;font-size:12px;
     opacity:0;transform:translateY(-4px);pointer-events:none;transition:.2s var(--ease)}
   .tools button:hover .tip{opacity:1;transform:none}
@@ -303,8 +319,14 @@
     <button id="ctlBtn" aria-label="Controles" onclick="toggleControls()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 6.5h10a4.5 4.5 0 0 1 4.4 3.6l1 5.4a2.7 2.7 0 0 1-4.6 2.4L15.6 16H8.4l-2.2 1.9a2.7 2.7 0 0 1-4.6-2.4l1-5.4A4.5 4.5 0 0 1 7 6.5z"/><path d="M7.5 9.6v3.4M5.8 11.3h3.4"/><circle cx="15.6" cy="10.4" r=".6" fill="currentColor"/><circle cx="17.6" cy="12.4" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Controls">Controles</span></button>
     <button aria-label="Save" onclick="openSaves()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg><span class="tip" data-en="Game save">Save do jogo</span></button>
     <button aria-label="Logs" onclick="send('logs')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="tip" data-en="Logs and diagnostics">Logs e diagnóstico</span></button>
-    <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M10.3 2h3.4l.5 2.6c.6.2 1.2.5 1.7.9l2.5-.9 1.7 2.9-2 1.7c.1.6.1 1.2 0 1.8l2 1.7-1.7 2.9-2.5-.9c-.5.4-1.1.7-1.7.9l-.5 2.6h-3.4l-.5-2.6c-.6-.2-1.2-.5-1.7-.9l-2.5.9-1.7-2.9 2-1.7a5.6 5.6 0 0 1 0-1.8l-2-1.7 1.7-2.9 2.5.9c.5-.4 1.1-.7 1.7-.9zM12 8.7a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6z" transform="translate(0 1.5) scale(1 .9)"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
+    <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
+    <span class="vsep"></span>
+    <button class="wb" aria-label="Minimizar" onclick="send('win|min')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 7h9"/></svg><span class="tip" data-en="Minimize">Minimizar</span></button>
+    <button class="wb" aria-label="Tela cheia" onclick="send('win|max')"><svg class="mx" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="9" height="9" rx="2.2"/></svg><svg class="rs" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.2" y="4.6" width="7.2" height="7.2" rx="1.8"/><path d="M4.8 2.6h4.6a2 2 0 0 1 2 2v4.6"/></svg><span class="tip" id="maxTip" data-en="Full screen">Tela cheia</span></button>
+    <button class="wb close" aria-label="Fechar" onclick="send('win|close')"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg><span class="tip" data-en="Close">Fechar</span></button>
   </nav>
+  <div class="edge edge-top" data-ht="12"></div><div class="edge edge-bottom" data-ht="15"></div><div class="edge edge-left" data-ht="10"></div><div class="edge edge-right" data-ht="11"></div>
+  <div class="edge edge-tl" data-ht="13"></div><div class="edge edge-tr" data-ht="14"></div><div class="edge edge-bl" data-ht="16"></div><div class="edge edge-br" data-ht="17"></div>
 
   <div class="hero">
     <!-- The title picture (title.* beside the launcher), else the logo
@@ -620,10 +642,10 @@ function renderMeter(){
     // The first run: its step in front ("2/4"), the bars under the pill.
     const step = FR ? `${L('Etapa','Step')} ${STEP + 1} ${L('de','of')} ${STEPS.length}` : '';
     meter(W ? W.text : L('Preparando…','Preparing…'), W && !W.indet ? W.pct : null,
-      {indet: !W || W.indet, count: W && W.count, eta: W && W.eta, step, note: FR ? `<span class="badge">${L('PRIMEIRA VEZ','FIRST RUN')}</span>${L('Uma vez só neste PC · pode deixar rodando, se parar continua de onde parou','Only once on this PC · leave it running; if stopped it goes on where it stopped')}` : ''});
+      {indet: !W || W.indet, count: W && W.count, eta: W && W.eta, step, note: FR ? L('Só desta vez · se parar, continua de onde parou','Only this once · if stopped, it goes on where it stopped') : ''});
   }
   else if (S.busy === 'running') meter(dot('ok') + L('Jogo aberto · F1: opções · F10: painel','Game running · F1: options · F10: panel'), li && li.pct, {hide: !li});
-  else if (S.firstRun) meter(`<span class="badge">${L('PRIMEIRA VEZ','FIRST RUN')}</span>` + L('Ao jogar, o launcher prepara todos os shaders antes (20 a 60 min, uma vez só) e abre o jogo sozinho','When you play, the launcher prepares every shader first (20 to 60 min, only once) and starts the game by itself'), null);
+  else if (S.firstRun) meter(L('Primeira vez neste PC: tudo é preparado antes de abrir, uma vez só','First time on this PC: everything is prepared before it starts, only once'), null);
   else if (S.firstSession) meter(L('Primeira sessão: o jogo anota os shaders que usa','First session: the game writes down the shaders it uses'), 0);
   else if (!li) meter(S.counting ? L('Contando shaders prontos…','Counting ready shaders…') : L('Shaders: estado desconhecido','Shaders: status unknown'), null, {indet: S.counting, hide: !S.counting});
   else if (li.left < 1000) meter(`${L('Shaders prontos','Shaders ready')} · ${num(li.done)} ${L('de','of')} ${num(li.known)}`, 100, {ok: true});
@@ -763,10 +785,29 @@ addEventListener('keydown', e => {
   if (e.key === 'F5' || (e.ctrlKey && 'rpf'.includes(e.key.toLowerCase()))) e.preventDefault();
 });
 addEventListener('contextmenu', e => e.preventDefault());
+// The window has no title bar: a press on the page's empty parts moves it, a
+// double click there fills the screen (or restores), and the edges resize it.
+const INTERACTIVE = 'button,a,input,select,textarea,label,.card,.dlg,.side,.opt,.sact,.mnote,.status,.edge';
+document.querySelectorAll('.edge').forEach(el => el.addEventListener('mousedown', e => {
+  if (e.button === 0) { e.preventDefault(); send('win|' + el.dataset.ht); }
+}));
+addEventListener('mousedown', e => {
+  if (e.button !== 0 || e.detail > 1 || e.target.closest(INTERACTIVE)) return;
+  if (document.querySelector('.scrim.on,.modal.on')) return;
+  send('win|drag');
+});
+addEventListener('dblclick', e => {
+  if (e.target.closest(INTERACTIVE) || document.querySelector('.scrim.on,.modal.on')) return;
+  send('win|max');
+});
 
 function onMessage(m){
   if (m.t === 'state') { S = m; render(); }
   else if (m.t === 'ram') { R = m; renderRam(); }
+  else if (m.t === 'win') {
+    $('win').classList.toggle('max', !!m.max);
+    $('maxTip').textContent = m.max ? L('Restaurar','Restore') : L('Tela cheia','Full screen');
+  }
   else if (m.t === 'phase') { W = {text: m.text, indet: true}; stepFrom(m.text); renderMeter(); renderFirst(); }
   else if (m.t === 'progress') {
     // The count goes inside the bar; a run of every shader also says the

@@ -31,16 +31,19 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::Win32::UI::Shell::{
     BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, LoadCursorW, LoadIconW, MINMAXINFO,
     MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE,
     SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, ShowWindow,
     TranslateMessage, WM_APP, WM_DESTROY, WM_GETMINMAXINFO, WM_SIZE, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    WS_OVERLAPPEDWINDOW, IsZoomed, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
+    SW_MAXIMIZE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
+    WM_NCCALCSIZE, WM_NCLBUTTONDOWN, HTCAPTION,
 };
 
 use crate::saves::Saves;
@@ -206,9 +209,10 @@ pub fn main() -> bool {
             hIconSm: icon,
         };
         RegisterClassExW(&wc);
-        let mut rect = RECT { left: 0, top: 0, right: s(WIDTH), bottom: s(HEIGHT) };
-        AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0);
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        // No title bar: the page is the whole window (WM_NCCALCSIZE), so the
+        // window is the page's size. (The frame style stays: Windows keeps
+        // the shadow, the rounded corners, snapping and the animations.)
+        let (w, h) = (s(WIDTH), s(HEIGHT));
         let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
         let title = wide("opti vicity");
         CreateWindowExW(
@@ -230,6 +234,8 @@ pub fn main() -> bool {
         return false;
     }
     WINDOW.store(hwnd as usize, Ordering::Relaxed);
+    // SAFETY: our window: its frame measured again (WM_NCCALCSIZE below).
+    unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER) };
     // SAFETY: our window; a dark title bar (20) with the page's colour (35).
     unsafe {
         let dark: i32 = 1;
@@ -853,6 +859,38 @@ fn on_page(text: &str) {
             ),
             None => {}
         },
+        // The window's buttons are on the page (it has no title bar), and the
+        // page moves and resizes it: a press on its empty parts, or on an edge.
+        "win" => {
+            let hwnd = window();
+            // SAFETY: our window, on its thread.
+            unsafe {
+                match parts.next().unwrap_or_default() {
+                    "min" => {
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                    }
+                    "max" => {
+                        ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE });
+                    }
+                    "close" => {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    "drag" if IsZoomed(hwnd) == 0 => {
+                        ReleaseCapture();
+                        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                    }
+                    // An edge: the hit-test code (HTLEFT 10 .. HTBOTTOMRIGHT 17).
+                    edge => {
+                        if let Ok(code @ 10..=17) = edge.parse::<usize>()
+                            && IsZoomed(hwnd) == 0
+                        {
+                            ReleaseCapture();
+                            SendMessageW(hwnd, WM_NCLBUTTONDOWN, code, 0);
+                        }
+                    }
+                }
+            }
+        }
         "logs" => {
             let logs = work::logs_folder();
             let _ = std::fs::create_dir_all(&logs);
@@ -1324,8 +1362,31 @@ fn show_game() {
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
+        // The page is the whole window: no title bar, no frame. Maximized,
+        // Windows puts the frame past the screen's edge; it is taken back so
+        // the page fits the screen.
+        WM_NCCALCSIZE if wparam != 0 => {
+            // SAFETY: our window; the structure Windows hands us for this message.
+            unsafe {
+                if IsZoomed(hwnd) != 0 {
+                    let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                    let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let (fx, fy) = (GetSystemMetrics(SM_CXFRAME) + pad, GetSystemMetrics(SM_CYFRAME) + pad);
+                    let r = &mut params.rgrc[0];
+                    r.left += fx;
+                    r.right -= fx;
+                    r.top += fy;
+                    r.bottom -= fy;
+                }
+            }
+            0
+        }
         WM_SIZE => {
             fit();
+            // The page's maximize button shows restore while maximized.
+            // SAFETY: our window.
+            let max = unsafe { IsZoomed(hwnd) } != 0;
+            send(&format!(r#"{{"t":"win","max":{max}}}"#));
             0
         }
         WM_GETMINMAXINFO => {

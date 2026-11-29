@@ -33,6 +33,11 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   `%LOCALAPPDATA%\opti-vicity`); sem arquivo, um gradiente de entardecer. Limite ~1,4 MB.
 - **Topo**: marca `V/` + "OPTI VICITY" à esquerda; ícones redondos e transparentes à direita
   (controles, save, logs, **engrenagem** = configurações). Bolinha amarela pulsando = algo pede atenção.
+- **Janela sem barra de título** (`WM_NCCALCSIZE` em `web.rs`): depois da engrenagem, um traço fino e
+  minimizar / tela cheia / fechar no mesmo estilo (o fechar esquenta para o rosa do logo). O fundo
+  vazio arrasta a janela, duplo clique enche a tela, faixas invisíveis nas bordas redimensionam
+  (mensagens `win|min`, `win|max`, `win|close`, `win|drag`, `win|<HT 10-17>`). **Cuidado com nomes de
+  classe curtos**: `.x`, `.sw` etc. já existem; duas colisões assim já quebraram o seletor S/X e as bordas.
 - **Centro**: a arte do título (`title.png/.webp/.jpg` ao lado do `.exe`, até 400 KB), entrando com
   um "rise" e flutuando; sem arquivo, o logo SVG do opti vicity.
 - **Embaixo**: **uma pílula branca "Jogar"** (Poppins 600, texto escuro). Ao preparar, **o próprio
