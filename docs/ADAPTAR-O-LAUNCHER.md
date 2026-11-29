@@ -51,12 +51,14 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   um "rise" e flutuando; sem arquivo, o logo SVG do opti vicity.
 - **Embaixo**: **uma pílula branca "Jogar"** (Poppins 600, texto escuro). Ao preparar, **o próprio
   botão se transforma na pílula de carregamento** (as proporções do launcher antigo: 116×34 → 300×24
-  numa janela de 800×450) e **o progresso é o contorno da pílula sendo desenhado** do meio do topo, no
-  sentido horário, **no degradê do logo do GTA VI, começando no laranja e terminando no azul**
-  (laranja → coral → rosa → roxo → azul, amostrado das letras; `LOGO_STOPS`), **sem brilho**: a faixa
-  de cores fica inteira ao longo do contorno (240 pedaços sobrepostos, sem emenda) e uma máscara de
-  um traço só (`#pillMaskPath`, ponta reta) cresce suave com a porcentagem. Nada de acender em blocos. `pillPath()` mede a pílula à fração de
-  pixel; sem total, um traço corre em volta. Fase à esquerda, % à direita, em preto.
+  numa janela de 800×450). **O progresso é uma onda, como as barras do Windows**: uma faixa suave de
+  cor atravessa a pílula branca da esquerda para a direita, sem parar, e atrás dela a pílula volta a
+  ficar branca. A cor da faixa é a do ponto onde ela está no **degradê do logo do GTA VI**: laranja ao
+  entrar (esquerda), depois coral, rosa, roxo e **azul ao sair** (direita). É um degradê fixo na
+  pílula visto por uma máscara suave que se move (`.prog .wave`, `@keyframes wave`): só a máscara
+  anda, e o custo é baixo. **Dentro da pílula, só a porcentagem**, em preto. A fase, a etapa, a
+  contagem e o tempo restante ficam na linha de baixo. Já foram rejeitados: barra que enche, contorno
+  que se desenha, brilho/glow e animação em blocos.
 - Uma linha de texto discreta sob a pílula (estado, aviso de primeira vez). Na primeira vez, quatro
   barrinhas mostram a etapa (traduzir → compilar → carregar arquivos → abrir).
 - **Configurações**: cartão escuro (`--card #2a2833`), cantos 26 px, marca à esquerda, título

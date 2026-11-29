@@ -135,35 +135,30 @@
   .play.loading{width:clamp(380px,37.5vw,600px);height:clamp(26px,5.33vh,44px);cursor:default;
     box-shadow:0 3px 8px rgba(0,0,0,.35),0 0 26px rgba(240,70,159,.26)}
   .play.loading .face{opacity:0}
-  /* The progress is the pill's own outline, drawn around it as the work
-     goes (the GTA VI logo's own gradient: blue, violet, pink, orange; no glow), from the top middle,
-     clockwise; the white pill keeps the phase and the share. With no total
-     known, a stroke of light runs round it. */
+  /* While preparing, the pill shows the share alone; a wave runs through it (below). */
   .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none}
   .play.loading .prog{opacity:1}
-  .play.loading{overflow:visible}
-  .prog svg{position:absolute;left:-3px;top:-3px;overflow:visible}
-  .prog .tr{fill:none;stroke:rgba(255,255,255,.0);stroke-width:3}
-  .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3.4;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
-    transition:stroke-dashoffset .7s var(--ease)}
-  .prog.indet .fg{stroke-dasharray:16 84;stroke-dashoffset:0;transition:none;animation:orbit 1.6s linear infinite}
-  /* With a total: the logo's gradient laid along the whole outline (240
-     overlapping pieces, each the colour of its place: orange at the start,
-     then pink, violet, blue at the end), shown through a mask of one stroke
-     that grows smoothly with the share: one unbroken line drawing itself. */
-  .prog:not(.indet) .fg{display:none}
-  .prog.indet .segs{display:none}
-  .prog .segs path{fill:none;stroke-width:3.4}
-  #pillMaskPath{fill:none;stroke:#fff;stroke-width:4.4;stroke-linecap:butt;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
-    transition:stroke-dashoffset .9s var(--ease)}
-  @keyframes orbit{to{stroke-dashoffset:-100}}
-  .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;gap:14px;padding:0 clamp(16px,1.8vw,24px);
-    font-size:clamp(12px,1.3vw,16px);font-weight:500;color:#1c1a29;white-space:nowrap}
-  .prog .lbl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .prog .lbl b{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.02em;
-    color:#1c1a29}
+  /* The wave, as Windows' own progress bars do: a soft band of colour runs
+     across the white pill again and again, and the pill is white again
+     behind it. The band takes the colour of where it is in the GTA VI logo's
+     gradient: orange where it sets off (left), then coral, pink, violet,
+     blue where it leaves (right). (One gradient across the whole pill, shown
+     through a moving soft mask: only the mask moves, a light repaint.) */
+  .prog .wave{position:absolute;inset:0;border-radius:inherit;
+    background:linear-gradient(90deg,#e98c4c 0%,#f17673 25%,#ff4db8 50%,#8a57cb 75%,#3b5ed7 100%);
+    -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 35%,#000 65%,transparent 100%);
+    mask-image:linear-gradient(90deg,transparent 0%,#000 35%,#000 65%,transparent 100%);
+    -webkit-mask-size:38% 100%;mask-size:38% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+    animation:wave 2.1s cubic-bezier(.45,.05,.55,.95) infinite}
+  @keyframes wave{
+    from{-webkit-mask-position:-62% 0;mask-position:-62% 0}
+    to{-webkit-mask-position:162% 0;mask-position:162% 0}}
+  @media (prefers-reduced-motion:reduce){.prog .wave{animation-duration:4s}}
+  .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:clamp(13px,1.4vw,17px);font-weight:600;color:#1c1a29;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+  .prog .lbl span{display:none}
+  .prog .lbl b{font-weight:600}
   .prog .lbl b:empty{display:none}
-  .prog.indet .lbl{justify-content:center} .prog.indet .lbl span{flex:none}
   /* The line under Play: what the launcher knows, or the first run's word. */
   .mnote{max-width:min(580px,82vw);text-align:center;font-size:12px;color:rgba(255,255,255,.88);text-shadow:0 1px 6px rgba(40,0,60,.55);min-height:17px;transition:opacity .3s}
   /* While preparing: one small line in spaced capitals. */
@@ -346,7 +341,7 @@
 
   <div class="dock">
     <button class="play" id="playBtn" onclick="play()"><span class="face" id="playTxt">Jogar</span>
-      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e98c4c"/><stop offset=".2" stop-color="#f17673"/><stop offset=".45" stop-color="#ff4db8"/><stop offset=".7" stop-color="#8a57cb"/><stop offset="1" stop-color="#3b5ed7"/></linearGradient></defs><mask id="pillMask" maskUnits="userSpaceOnUse"><path id="pillMaskPath" pathLength="100"/></mask><path class="fg" id="pillPath" pathLength="100"/><g class="segs" id="pillSegs" mask="url(#pillMask)"></g></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
+      <span class="prog" id="mTrack"><span class="wave"></span><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
     <div class="steps" id="steps" hidden></div>
     <div class="mnote" id="mNote"></div>
     <div class="row2">
@@ -539,7 +534,6 @@ function render(){
   $('playBtn').disabled = !ready();
   $('playTxt').textContent = busy === 'running' ? L('Jogo aberto','Running') : busy === 'preparing' && S.runAfter ? L('Preparando…','Preparing…') : L('Jogar','Play');
   $('playBtn').classList.toggle('loading', busy === 'preparing');
-  pillPath();
   renderFirst();
   $('plStatus').textContent = S.preload && S.preload.bytes ? `${gb(S.preload.bytes)} ${S.preload.own ? L('aprendidos das suas sessões','learned from your sessions') : L('do plano que veio com o launcher','from the plan that came with the launcher')} · ${L('lidos antes de cada partida, conforme a RAM livre','read before each start, as free RAM allows')}`
     : L('Ainda nenhum: a primeira sessão anota o que o jogo lê, e a próxima já começa com isso na memória','None yet: the first session writes down what the game reads, and the next starts with it in memory');
@@ -634,7 +628,10 @@ function meter(text, pct, o = {}){
   const t = $('mTrack');
   t.classList.toggle('indet', !!o.indet);
   t.style.setProperty('--pn', Math.max(0, Math.min(100, pct || 0)));
-  const under = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
+  // Under the pill: the phase, then the step, count and time left (the pill
+  // itself shows the share alone).
+  const rest = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
+  const under = loading ? [phase.replace(/…$/, ''), rest].filter(Boolean).join('<br>') : rest;
   const pctTxt = !loading && pct != null && !o.ok && !o.indet && pct > 0 ? ` · ${pct}%` : '';
   // One line only: while preparing the step, count and time; otherwise the
   // state (a longer word goes into its tooltip).
@@ -667,53 +664,6 @@ function renderMeter(){
   }
 }
 
-// The pill's outline as a path (from the top middle, clockwise), drawn for
-// its size of the moment (it grows into the pill, and the window resizes).
-function pillPath(){
-  // Measured to the fraction of a pixel (the pill is 36.23 px high, say):
-  // the stroke lies on the pill's edge itself, a hair past it, so no white
-  // shows outside it.
-  const r = $('playBtn').getBoundingClientRect(), pad = 3, sw = 3.4;
-  // (Only when the pill's size changed: 240 pieces to lay again.)
-  const size = `${r.width.toFixed(2)}x${r.height.toFixed(2)}`;
-  if (pillPath.size === size) return;
-  pillPath.size = size;
-  const w = r.width + 2 * pad, h = r.height + 2 * pad, m = pad + sw / 2 - .3, R = h / 2 - m;
-  const svg = $('mTrack').querySelector('svg');
-  svg.style.width = w + 'px'; svg.style.height = h + 'px';
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  const d = `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`;
-  $('pillPath').setAttribute('d', d);
-  $('pillMaskPath').setAttribute('d', d);
-  const mask = $('pillMask');
-  mask.setAttribute('x', -10); mask.setAttribute('y', -10); mask.setAttribute('width', w + 20); mask.setAttribute('height', h + 20);
-  const segs = $('pillSegs'), N = 240, step = 100 / N;
-  if (!segs.children.length) {
-    for (let i = 0; i < N; i++) {
-      const seg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      seg.setAttribute('pathLength', '100');
-      // Each piece twice as long as its step: the next covers its end, no seam.
-      // (Never past the end of the outline: it would show again at its start.)
-      seg.style.strokeDasharray = `${Math.min(step * 2, 100 - i * step)} 200`;
-      seg.style.strokeDashoffset = -i * step;
-      seg.style.stroke = logoColour(1 - i / (N - 1));
-      segs.append(seg);
-    }
-  }
-  segs.querySelectorAll('path').forEach(seg => seg.setAttribute('d', d));
-}
-// The GTA VI logo's gradient, sampled down its letters: blue, violet, pink,
-// coral, orange.
-const LOGO_STOPS = [[0, [59, 94, 215]], [.3, [138, 87, 203]], [.55, [255, 77, 184]], [.8, [241, 118, 115]], [1, [233, 140, 76]]];
-function logoColour(t){
-  for (let i = 1; i < LOGO_STOPS.length; i++) {
-    const [b, cb] = LOGO_STOPS[i], [a, ca] = LOGO_STOPS[i - 1];
-    if (t <= b) { const k = (t - a) / (b - a); return `rgb(${ca.map((c, j) => Math.round(c + (cb[j] - c) * k)).join(',')})`; }
-  }
-  return 'rgb(233,140,76)';
-}
-// (Whenever the button's size changes: growing into the pill, the window.)
-new ResizeObserver(pillPath).observe($('playBtn'));
 function play(){
   const li = leftInfo();
   if (S.firstRun) { FR = true; STEP = 0; renderFirst(); send('play'); return; }
