@@ -281,6 +281,8 @@
             <option value="2">DLSS 2x (RTX 40/50)</option><option value="3">DLSS 3x (RTX 50)</option><option value="4">DLSS 4x (RTX 50)</option><option value="5">DLSS 5x (RTX 50)</option><option value="6">DLSS 6x (RTX 50)</option></select></div>
         <div class="row"><div class="t"><b data-en="Performance panel (F10)">Painel de desempenho (F10)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
           <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
+        <div class="row"><div class="t"><b data-en="Fast map loading (experimental)">Carregamento rápido do mapa (experimental)</b><span data-en="Fewer stalls when new areas load. If the picture stays black, turn it off">Menos travamentos ao carregar áreas novas. Se a imagem ficar preta, desligue</span></div>
+          <button class="sw" data-set="lazy_gpu_view" aria-label="Carregamento rápido"></button></div>
       </div>
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="Preparing before playing avoids the long stalls the first time you reach each area.">Preparar antes de jogar evita os travamentos longos na primeira vez em cada área.</p>
         <div class="row"><div class="t"><b data-en="Status">Estado</b><span id="shStatus"></span></div><button class="btn sm" id="shBtn" onclick="prepBtn()"></button></div>
@@ -661,7 +663,7 @@ function demo(cmd){
   if (cmd === 'saves') return onMessage({t:'saves', ok:true, folder:'%LOCALAPPDATA%\\opti-vicity\\data\\7952987A\\saves\\0009000000000001\\00000000-0000-0000-0000-00007952987a', last:Date.now()-3600e3, waiting:true, importing:false});
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
-    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd'},
+    cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd', lazy_gpu_view:true},
     dlss:false, shaders:{known:83612, left:80500}, counting:false, firstSession:false, noask:false, nvidia:true, dxcache: 9.2*1073741824,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
 }

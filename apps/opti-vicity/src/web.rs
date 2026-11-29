@@ -470,7 +470,7 @@ fn send_state() {
         format!(
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
-                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{}}},"#,
+                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"lazy_gpu_view":{}}},"#,
                 r#""dlss":{},"shaders":{},"counting":{},"firstSession":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
@@ -489,6 +489,7 @@ fn send_state() {
             esc(&c.upscaler),
             esc(&c.render_scale),
             esc(&c.framegen),
+            c.lazy_gpu_view,
             settings::streamline_dir().is_some(),
             shaders,
             st.counting,
@@ -860,6 +861,7 @@ fn on_page(text: &str) {
                     "overlay" => c.overlay = on,
                     "small_card" => c.small_card = on,
                     "diagnostic" => c.diagnostic = on,
+                    "lazy_gpu_view" => c.lazy_gpu_view = on,
                     "mouse" => c.mouse = value.parse().unwrap_or(1.0),
                     "upscaler" => c.upscaler = value.to_owned(),
                     "render_scale" => c.render_scale = value.to_owned(),
