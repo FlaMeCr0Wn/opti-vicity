@@ -267,7 +267,8 @@
   .pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;margin-right:6px}
   .pill.ok{background:rgba(110,231,197,.14);color:var(--ok)} .pill.warn{background:rgba(255,207,92,.16);color:var(--warn)}
   .pill.err{background:rgba(255,122,138,.16);color:var(--err)} .pill.muted{background:rgba(255,255,255,.1);color:var(--ink2)}
-  .kh{margin:22px 0 8px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);font-weight:600}
+  /* Small headings over the lists of keys (".pane h3" would make them titles). */
+  .pane h3.kh,.kh{margin:22px 0 9px;font-size:10px;line-height:1.2;letter-spacing:.16em;text-transform:uppercase;color:var(--ink3);font-weight:600}
   .keys{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .key{display:flex;align-items:center;gap:10px;min-height:46px;padding:8px 14px;border-radius:12px;background:var(--card2)}
   .key .lhs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
