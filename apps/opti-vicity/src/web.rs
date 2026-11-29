@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString,
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2File,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, ICoreWebView2, ICoreWebView2_3, ICoreWebView2Controller,
+    ICoreWebView2Environment, ICoreWebView2File,
     ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebMessageReceivedEventArgs2,
 };
 use webview2_com::{
@@ -340,10 +341,27 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
             })),
             &mut token,
         )?;
+        // The background video is served from its folder, under a host name of
+        // its own (it is too large for the page itself; `background_video`).
+        if let Some((dir, _)) = background_video()
+            && let Ok(view3) = view.cast::<ICoreWebView2_3>()
+        {
+            let _ = view3.SetVirtualHostNameToFolderMapping(
+                &HSTRING::from(ASSET_HOST),
+                &HSTRING::from(dir.as_os_str()),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
+            );
+        }
         controller.SetIsVisible(true)?;
         VIEW.with(|v| *v.borrow_mut() = Some((controller, view.clone())));
         fit();
-        let page = PAGE.replace("{{BG}}", &background()).replace("{{TITLE}}", &title());
+        // (NavigateToString takes a page of up to 2 MB: with a background video
+        // the picture is not put in, and without one it goes in only if it
+        // fits beside the title picture.)
+        let (title, video) = (title(), video_tag());
+        let picture = if video.is_empty() { background() } else { String::new() };
+        let picture = if PAGE.len() + title.len() + picture.len() < 950_000 { picture } else { String::new() };
+        let page = PAGE.replace("{{BG}}", &picture).replace("{{TITLE}}", &title).replace("{{VIDEO}}", &video);
         view.NavigateToString(&HSTRING::from(page))?;
     }
     Ok(())
@@ -366,6 +384,30 @@ fn title() -> String {
         }
     }
     LOGO.to_owned()
+}
+
+/// The host name the page reaches the background video under.
+const ASSET_HOST: &str = "opti.assets";
+
+/// The background video, playing in a loop behind the page:
+/// `background-video.mp4` (or `.webm`) beside the launcher or in
+/// %LOCALAPPDATA%\opti-vicity; no video ships with opti-vicity. Its folder and
+/// file name.
+fn background_video() -> Option<(PathBuf, String)> {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    beside.into_iter().chain([settings::local_dir()]).find_map(|dir| {
+        ["background-video.mp4", "background-video.webm"]
+            .into_iter()
+            .find(|name| dir.join(name).is_file())
+            .map(|name| (dir.clone(), name.to_owned()))
+    })
+}
+
+/// The video element for [`background_video`], or nothing (the picture then).
+fn video_tag() -> String {
+    background_video().map_or_else(String::new, |(_, name)| {
+        format!(r#"<video class="bgv" id="bgv" src="https://{ASSET_HOST}/{name}" autoplay muted loop playsinline disablepictureinpicture></video>"#)
+    })
 }
 
 /// The picture behind the page, as a CSS layer ("url(...) ... ,"), or nothing.

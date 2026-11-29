@@ -28,9 +28,15 @@ o jogo fecha → `preload::learn()` → a página volta.
 
 O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualquer tela nova:
 
-- **Fundo**: a arte de pôr do sol em tela cheia, respirando devagar (Ken Burns, 38 s) com um brilho
-  pulsando no horizonte. Vem de `background.png/.jpg/.webp` ao lado do `.exe` (ou em
-  `%LOCALAPPDATA%\opti-vicity`); sem arquivo, um gradiente de entardecer. Limite ~1,4 MB.
+- **Fundo**: um **vídeo em loop** (`background-video.mp4`/`.webm` ao lado do `.exe` ou em
+  `%LOCALAPPDATA%\opti-vicity`), mudo, cobrindo a janela; ele é servido pelo próprio WebView2 a partir
+  da pasta dele (`SetVirtualHostNameToFolderMapping`, host `opti.assets`, em `web.rs`), porque não cabe
+  na página. **Pausa enquanto o jogo roda ou a janela está escondida** (não gasta GPU durante o jogo).
+  Sem vídeo, a imagem `background.png/.jpg/.webp` (≤ 1,4 MB) respirando devagar; sem nenhuma, um
+  degradê de entardecer. A página inteira (`NavigateToString`) tem limite de 2 MB: imagem de fundo e
+  título entram como data URI, por isso o título deve ter ≤ 400 KB e, com vídeo, a imagem de fundo
+  nem entra. Vídeo testado: H.264 4K, 36 s, sem áudio, `moov` no início (`-movflags +faststart`).
+  O fundo segue o mouse e assenta de um zoom lento; partículas de luz sobem.
 - **Topo**: marca `V/` + "OPTI VICITY" à esquerda; ícones redondos e transparentes à direita
   (controles, save, logs, **engrenagem** = configurações). Bolinha amarela pulsando = algo pede atenção.
 - **Janela sem barra de título, cantos arredondados, tamanho fixo** (`web.rs`: `WM_NCCALCSIZE`,
@@ -178,7 +184,8 @@ trajeto (o modo diagnóstico grava cada quadro longo), sempre com o PC livre.
 opti-vicity\
   opti-vicity.exe          (target\release\opti-vicity.exe)
   bin\victory.exe          (a build do motor)
-  background.png           (opcional: a arte de fundo, ≤ 1,4 MB)
+  background-video.mp4     (opcional: o fundo em vídeo, em loop; H.264)
+  background.png           (opcional: a arte de fundo sem vídeo, ≤ 1,4 MB)
   title.png                (opcional: a arte do título, ≤ 400 KB)
   seed\known-pipelines.bin (opcional, recomendado: o livro-semente)
   seed\known-shaders.bin
