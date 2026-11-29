@@ -136,7 +136,8 @@
     box-shadow:0 3px 8px rgba(0,0,0,.35),0 0 26px rgba(240,70,159,.26)}
   .play.loading .face{opacity:0}
   /* While preparing, the pill shows the share alone; a wave runs through it (below). */
-  .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none}
+  .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none;
+    border-radius:999px;clip-path:inset(0 round 999px)}
   .play.loading .prog{opacity:1}
   /* The wave, as Windows' own progress bars do: a soft band of colour runs
      across the white pill again and again, and the pill is white again
@@ -144,7 +145,9 @@
      gradient: orange where it sets off (left), then coral, pink, violet,
      blue where it leaves (right). (One gradient across the whole pill, shown
      through a moving soft mask: only the mask moves, a light repaint.) */
-  .prog .wave{position:absolute;inset:0;border-radius:inherit;
+  /* (Rounded and cut to the pill itself: a masked, moving layer is not cut
+     by its parent's rounded corners, and it showed square at the ends.) */
+  .prog .wave{position:absolute;inset:0;border-radius:999px;clip-path:inset(0 round 999px);
     background:linear-gradient(90deg,#e98c4c 0%,#f17673 25%,#ff4db8 50%,#8a57cb 75%,#3b5ed7 100%);
     -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 35%,#000 65%,transparent 100%);
     mask-image:linear-gradient(90deg,transparent 0%,#000 35%,#000 65%,transparent 100%);
