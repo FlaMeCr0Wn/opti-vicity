@@ -36,7 +36,8 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   degradê de entardecer. A página inteira (`NavigateToString`) tem limite de 2 MB: imagem de fundo e
   título entram como data URI, por isso o título deve ter ≤ 400 KB e, com vídeo, a imagem de fundo
   nem entra. Vídeo testado: H.264 4K, 36 s, sem áudio, `moov` no início (`-movflags +faststart`).
-  O fundo segue o mouse e assenta de um zoom lento; partículas de luz sobem.
+  **O fundo fica parado** (só o vídeo tocando): nada mexe nele quadro a quadro. Seguir o mouse,
+  partículas, brilho com mesclagem e desfoque por cima de um vídeo 4K deixavam a janela travando.
 - **Topo**: marca `V/` + "OPTI VICITY" à esquerda; ícones redondos e transparentes à direita
   (controles, save, logs, **engrenagem** = configurações). Bolinha amarela pulsando = algo pede atenção.
 - **Janela sem barra de título, cantos arredondados, tamanho fixo** (`web.rs`: `WM_NCCALCSIZE`,
