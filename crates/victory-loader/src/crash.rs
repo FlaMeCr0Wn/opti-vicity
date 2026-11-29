@@ -494,6 +494,25 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 /// # Safety
 /// `info` comes from the system, for an exception being dispatched.
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
+    // A fault a crate knows need not end the run (`victory_core::rescue`):
+    // this thread stops here for good, and the process goes on. Nothing is
+    // allocated or locked before it stops: the fault may have been under any
+    // lock (the first-chance report has already named it).
+    // SAFETY: the system passes the exception being dispatched.
+    let (code, address, rip) = unsafe {
+        let record = &*(*info).ExceptionRecord;
+        let address = if record.NumberParameters >= 2 { record.ExceptionInformation[1] } else { usize::MAX };
+        #[cfg(target_arch = "x86_64")]
+        let rip = (*(*info).ContextRecord).Rip as usize;
+        #[cfg(not(target_arch = "x86_64"))]
+        let rip = 0;
+        (record.ExceptionCode as u32, address, rip)
+    };
+    if victory_core::rescue::caught(code, address, rip) {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
 }
