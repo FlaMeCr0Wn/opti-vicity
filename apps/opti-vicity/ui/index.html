@@ -134,7 +134,7 @@
     box-shadow:0 3px 8px rgba(0,0,0,.35),0 0 26px rgba(240,70,159,.26)}
   .play.loading .face{opacity:0}
   /* The progress is the pill's own outline, drawn around it as the work
-     goes (the logo's pink into its orange, glowing), from the top middle,
+     goes (the GTA VI logo's own gradient: blue, violet, pink, orange; no glow), from the top middle,
      clockwise; the white pill keeps the phase and the share. With no total
      known, a stroke of light runs round it. */
   .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none}
@@ -143,14 +143,22 @@
   .prog svg{position:absolute;left:-3px;top:-3px;overflow:visible}
   .prog .tr{fill:none;stroke:rgba(255,255,255,.0);stroke-width:3}
   .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3.4;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
-    transition:stroke-dashoffset .7s var(--ease);filter:drop-shadow(0 0 4px rgba(240,70,159,.85)) drop-shadow(0 0 10px rgba(255,140,90,.45))}
+    transition:stroke-dashoffset .7s var(--ease)}
   .prog.indet .fg{stroke-dasharray:16 84;stroke-dashoffset:0;transition:none;animation:orbit 1.6s linear infinite}
+  /* With a total: the outline in 100 pieces along its path, each the colour
+     of its place in the logo's gradient, so the colour follows the progress
+     (blue at the start, orange when done); a piece lights when the share
+     passes it. */
+  .prog:not(.indet) .fg{display:none}
+  .prog.indet .segs{display:none}
+  .prog .segs path{fill:none;stroke-width:3.4;stroke-dasharray:1.08 100;opacity:0;transition:opacity .25s linear}
+  .prog .segs path.on{opacity:1}
   @keyframes orbit{to{stroke-dashoffset:-100}}
   .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;gap:14px;padding:0 clamp(16px,1.8vw,24px);
     font-size:clamp(12px,1.3vw,16px);font-weight:500;color:#1c1a29;white-space:nowrap}
   .prog .lbl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .prog .lbl b{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.02em;
-    background:linear-gradient(90deg,#f0469f,#ffa24c);-webkit-background-clip:text;background-clip:text;color:transparent}
+    background:linear-gradient(90deg,#3b5ed7,#8a57cb 30%,#ff4db8 55%,#f17673 80%,#e98c4c);-webkit-background-clip:text;background-clip:text;color:transparent}
   .prog .lbl b:empty{display:none}
   .prog.indet .lbl{justify-content:center} .prog.indet .lbl span{flex:none}
   /* The line under Play: what the launcher knows, or the first run's word. */
@@ -335,7 +343,7 @@
 
   <div class="dock">
     <button class="play" id="playBtn" onclick="play()"><span class="face" id="playTxt">Jogar</span>
-      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f0469f"/><stop offset=".55" stop-color="#ff6f8a"/><stop offset="1" stop-color="#ffa24c"/></linearGradient></defs><path class="fg" id="pillPath" pathLength="100"/></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
+      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3b5ed7"/><stop offset=".3" stop-color="#8a57cb"/><stop offset=".55" stop-color="#ff4db8"/><stop offset=".8" stop-color="#f17673"/><stop offset="1" stop-color="#e98c4c"/></linearGradient></defs><path class="fg" id="pillPath" pathLength="100"/><g class="segs" id="pillSegs"></g></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
     <div class="steps" id="steps" hidden></div>
     <div class="mnote" id="mNote"></div>
     <div class="row2">
@@ -623,6 +631,11 @@ function meter(text, pct, o = {}){
   const t = $('mTrack');
   t.classList.toggle('indet', !!o.indet);
   t.style.setProperty('--pn', Math.max(0, Math.min(100, pct || 0)));
+  const lit = Math.round(Math.max(0, Math.min(100, pct || 0)));
+  $('pillSegs').querySelectorAll('path').forEach((seg, i) => {
+    const on = i < lit;
+    if (seg.classList.contains('on') !== on) { seg.style.transitionDelay = on ? `${Math.max(0, i - (lit - 12)) * 18}ms` : '0ms'; seg.classList.toggle('on', on); }
+  });
   pillPath();
   const under = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
   const pctTxt = !loading && pct != null && !o.ok && !o.indet && pct > 0 ? ` · ${pct}%` : '';
@@ -668,7 +681,29 @@ function pillPath(){
   const svg = $('mTrack').querySelector('svg');
   svg.style.width = w + 'px'; svg.style.height = h + 'px';
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  $('pillPath').setAttribute('d', `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`);
+  const d = `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`;
+  $('pillPath').setAttribute('d', d);
+  const segs = $('pillSegs');
+  if (!segs.children.length) {
+    for (let i = 0; i < 100; i++) {
+      const seg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      seg.setAttribute('pathLength', '100');
+      seg.style.strokeDashoffset = -i;
+      seg.style.stroke = logoColour(i / 99);
+      segs.append(seg);
+    }
+  }
+  segs.querySelectorAll('path').forEach(seg => seg.setAttribute('d', d));
+}
+// The GTA VI logo's gradient, sampled down its letters: blue, violet, pink,
+// coral, orange.
+const LOGO_STOPS = [[0, [59, 94, 215]], [.3, [138, 87, 203]], [.55, [255, 77, 184]], [.8, [241, 118, 115]], [1, [233, 140, 76]]];
+function logoColour(t){
+  for (let i = 1; i < LOGO_STOPS.length; i++) {
+    const [b, cb] = LOGO_STOPS[i], [a, ca] = LOGO_STOPS[i - 1];
+    if (t <= b) { const k = (t - a) / (b - a); return `rgb(${ca.map((c, j) => Math.round(c + (cb[j] - c) * k)).join(',')})`; }
+  }
+  return 'rgb(233,140,76)';
 }
 // (Whenever the button's size changes: growing into the pill, the window.)
 new ResizeObserver(pillPath).observe($('playBtn'));

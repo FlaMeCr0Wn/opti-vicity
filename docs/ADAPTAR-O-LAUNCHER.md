@@ -45,8 +45,10 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
 - **Embaixo**: **uma pílula branca "Jogar"** (Poppins 600, texto escuro). Ao preparar, **o próprio
   botão se transforma na pílula de carregamento** (as proporções do launcher antigo: 116×34 → 300×24
   numa janela de 800×450) e **o progresso é o contorno da pílula sendo desenhado** do meio do topo, no
-  sentido horário, em rosa → laranja com brilho (`pillPath()` mede a pílula ao fração de pixel; sem
-  total, um traço de luz corre em volta). Fase à esquerda, % à direita.
+  sentido horário, **no degradê do logo do GTA VI** (azul → roxo → rosa → laranja, amostrado das letras;
+  `LOGO_STOPS`), **sem brilho**: o contorno é dividido em 100 pedaços ao longo do caminho, cada um
+  com a cor do seu ponto, então a cor acompanha o progresso. `pillPath()` mede a pílula à fração de
+  pixel; sem total, um traço corre em volta. Fase à esquerda, % à direita no mesmo degradê.
 - Uma linha de texto discreta sob a pílula (estado, aviso de primeira vez). Na primeira vez, quatro
   barrinhas mostram a etapa (traduzir → compilar → carregar arquivos → abrir).
 - **Configurações**: cartão escuro (`--card #2a2833`), cantos 26 px, marca à esquerda, título
