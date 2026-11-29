@@ -242,6 +242,10 @@ pub fn main() -> bool {
         DwmSetWindowAttribute(hwnd, 20, (&raw const dark).cast(), 4);
         let caption: u32 = 0x2e0b1a;
         DwmSetWindowAttribute(hwnd, 35, (&raw const caption).cast(), 4);
+        // Rounded corners (Windows 11, DWMWA_WINDOW_CORNER_PREFERENCE = round):
+        // without a title bar Windows no longer rounds the window by itself.
+        let round: u32 = 2;
+        DwmSetWindowAttribute(hwnd, 33, (&raw const round).cast(), 4);
     }
     if let Err(why) = make_view(hwnd) {
         eprintln!("WebView2: {why:?}");

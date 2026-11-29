@@ -142,30 +142,26 @@
   .play.loading{width:clamp(380px,37.5vw,600px);height:clamp(26px,5.33vh,44px);cursor:default;
     box-shadow:0 3px 8px rgba(0,0,0,.35),0 0 26px rgba(240,70,159,.26)}
   .play.loading .face{opacity:0}
-  .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .15s;pointer-events:none}
+  /* The progress is the pill's own outline, drawn around it as the work
+     goes (the logo's pink into its orange, glowing), from the top middle,
+     clockwise; the white pill keeps the phase and the share. With no total
+     known, a stroke of light runs round it. */
+  .prog{position:absolute;inset:0;opacity:0;transition:opacity .35s ease-in .2s;pointer-events:none}
   .play.loading .prog{opacity:1}
-  .prog .in{position:absolute;inset:clamp(2.5px,.45vh,4px);border-radius:999px;overflow:hidden}
-  .prog i{position:absolute;inset:0;background:linear-gradient(90deg,#f0469f,#ff6f8a 55%,#ffa24c);opacity:.92;
-    clip-path:inset(0 calc(100% - var(--p,0%)) 0 0 round 999px);transition:clip-path .45s var(--ease)}
-  .prog i::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent) no-repeat;
-    background-size:80px 100%;animation:glint 2.22s linear infinite}
-  @keyframes glint{from{background-position:-80px 0}to{background-position:calc(100% + 80px) 0}}
-  .prog.indet i{clip-path:none;background:none;opacity:1}
-  .prog.indet i::after{display:none}
-  .prog .sweep{position:absolute;top:0;bottom:0;width:35%;border-radius:999px;opacity:0;
-    background:linear-gradient(90deg,#f0469f,#ff6f8a 55%,#ffa24c)}
-  .prog.indet .sweep{opacity:.92;animation:sweep 1.82s cubic-bezier(.65,0,.35,1) infinite}
-  @keyframes sweep{from{left:-35%}to{left:100%}}
-  .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;gap:14px;padding:0 clamp(14px,1.6vw,22px);
+  .play.loading{overflow:visible}
+  .prog svg{position:absolute;inset:-3px;width:calc(100% + 6px);height:calc(100% + 6px);overflow:visible}
+  .prog .tr{fill:none;stroke:rgba(255,255,255,.0);stroke-width:3}
+  .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
+    transition:stroke-dashoffset .7s var(--ease);filter:drop-shadow(0 0 4px rgba(240,70,159,.85)) drop-shadow(0 0 10px rgba(255,140,90,.45))}
+  .prog.indet .fg{stroke-dasharray:16 84;stroke-dashoffset:0;transition:none;animation:orbit 1.6s linear infinite}
+  @keyframes orbit{to{stroke-dashoffset:-100}}
+  .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;gap:14px;padding:0 clamp(16px,1.8vw,24px);
     font-size:clamp(12px,1.3vw,16px);font-weight:500;color:#1c1a29;white-space:nowrap}
   .prog .lbl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .prog .lbl b{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+  .prog .lbl b{font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.02em;
+    background:linear-gradient(90deg,#f0469f,#ffa24c);-webkit-background-clip:text;background-clip:text;color:transparent}
   .prog .lbl b:empty{display:none}
   .prog.indet .lbl{justify-content:center} .prog.indet .lbl span{flex:none}
-  /* The head of the fill: a hairline of light. */
-  .prog .head{position:absolute;top:18%;bottom:18%;left:var(--p,0%);width:2px;margin-left:-2px;border-radius:2px;background:#fff;
-    box-shadow:0 0 6px 1px rgba(255,255,255,.9),0 0 14px 3px rgba(255,162,76,.45);transition:left .45s var(--ease)}
-  .prog.indet .head{display:none}
   /* The line under Play: what the launcher knows, or the first run's word. */
   .mnote{max-width:min(580px,82vw);text-align:center;font-size:12px;color:rgba(255,255,255,.88);text-shadow:0 1px 6px rgba(40,0,60,.55);min-height:17px;transition:opacity .3s}
   /* While preparing: one small line in spaced capitals. */
@@ -195,18 +191,32 @@
   .status.ok{color:#c9fff0} .status.warn{color:#fff1c2} .status.err{color:#ffd6dc} .status.muted{color:#fff}
 
   /* The PC, small, under the tools. */
-  .side{position:absolute;right:24px;top:70px;z-index:4;width:224px;display:flex;flex-direction:column;gap:8px;animation:fadeDown .8s var(--ease) both .3s}
-  .info{padding:10px 13px;border-radius:14px;background:rgba(38,22,58,.42);backdrop-filter:blur(14px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
-  .info .k{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.6)}
-  .info .v{font-size:13px;font-weight:600;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .info .s{font-size:11px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .ram .bar{height:4px;border-radius:999px;background:rgba(255,255,255,.16);margin:6px 0 2px;overflow:hidden}
-  .ram .bar i{display:block;height:100%;border-radius:999px;background:var(--grad);transition:width .8s var(--ease)}
-  .ram.warn{box-shadow:inset 0 0 0 1px rgba(255,207,92,.6)}
-  .ram.warn .bar i{background:var(--warn)}
-  .ram .w{font-size:11px;line-height:1.35;color:#fff1c2;margin-top:4px}
-  .ram .w:empty{display:none}
-  .ram .w b{color:#fff;font-weight:600}
+  /* The PC, as a quiet HUD in the bottom right corner (the version is in
+     the other): a thin ring of the RAM in use with its share inside, the card
+     and the processor beside it in small spaced capitals. No boxes. Short of
+     RAM, the ring turns amber and one short line says what to close. */
+  .side{position:absolute;right:28px;bottom:18px;z-index:4;display:flex;align-items:center;gap:12px;text-align:right;
+    animation:fadeUp .8s var(--ease) both .5s;text-shadow:0 1px 6px rgba(40,0,60,.55)}
+  .side .pc{display:flex;flex-direction:column;align-items:flex-end;gap:1px;max-width:300px}
+  .side .pc b{font-size:10.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .side .pc span{font-size:10.5px;letter-spacing:.06em;color:rgba(255,255,255,.66);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .side .pc .rv{font-variant-numeric:tabular-nums}
+  .side .pc .w{color:#ffe3a3;letter-spacing:.02em}
+  .side .pc .w:empty{display:none}
+  .side .pc .w b{font-size:inherit;letter-spacing:inherit;text-transform:none;font-weight:600;color:#fff}
+  .gauge{position:relative;width:40px;height:40px;flex:none;display:grid;place-items:center}
+  .gauge[hidden]{display:none}
+  .gauge svg{position:absolute;inset:0;transform:rotate(-90deg);overflow:visible}
+  .gauge .tr{fill:none;stroke:rgba(255,255,255,.18);stroke-width:2.2}
+  .gauge .fg{fill:none;stroke:url(#gaugeGrad);stroke-width:2.6;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:100;
+    transition:stroke-dashoffset 1s var(--ease);filter:drop-shadow(0 0 4px rgba(240,70,159,.6))}
+  .gauge.warn .fg{stroke:#ffcf5c;filter:drop-shadow(0 0 5px rgba(255,207,92,.7))}
+  .gauge{width:46px;height:46px}
+  .gauge .gv{display:flex;flex-direction:column;align-items:center;line-height:1}
+  .gauge b{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+  .gauge b::after{content:"%";font-size:8px;font-weight:600;margin-left:1px;opacity:.8}
+  .gauge small{font-size:6.5px;font-weight:700;letter-spacing:.18em;margin-top:2px;opacity:.7;padding-left:.18em}
+  .side.warn .rv{color:#ffe3a3}
   @media (max-width:860px){.side{display:none}}
 
   /* Cards: settings, controls and the dialogs, as the frames' settings card:
@@ -336,7 +346,7 @@
 
   <div class="dock">
     <button class="play" id="playBtn" onclick="play()"><span class="face" id="playTxt">Jogar</span>
-      <span class="prog" id="mTrack"><span class="in"><i></i><span class="sweep"></span><span class="head"></span></span><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
+      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f0469f"/><stop offset=".55" stop-color="#ff6f8a"/><stop offset="1" stop-color="#ffa24c"/></linearGradient></defs><path class="fg" id="pillPath" pathLength="100"/></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
     <div class="steps" id="steps" hidden></div>
     <div class="mnote" id="mNote"></div>
     <div class="row2">
@@ -350,13 +360,14 @@
   </div>
 
   <div class="side">
-    <aside class="info">
-      <div class="k" data-en="Your PC">Seu PC</div><div class="v" id="cPcV">…</div><div class="s" id="cPcS"></div>
-    </aside>
-    <aside class="info ram" id="ram" hidden>
-      <div class="k" data-en="RAM in use">RAM em uso</div><div class="v" id="ramV"></div>
-      <div class="bar"><i id="ramBar"></i></div><div class="w" id="ramW"></div>
-    </aside>
+    <div class="pc">
+      <b id="cPcV">…</b><span id="cPcS"></span><span class="rv" id="ramV"></span>
+    </div>
+    <div class="gauge" id="ram" hidden title="RAM">
+      <svg viewBox="0 0 40 40"><defs><linearGradient id="gaugeGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0469f"/><stop offset=".55" stop-color="#ff6f8a"/><stop offset="1" stop-color="#ffa24c"/></linearGradient></defs>
+        <circle class="tr" cx="20" cy="20" r="17"/><circle class="fg" id="ramRing" cx="20" cy="20" r="17" pathLength="100"/></svg>
+      <span class="gv"><b id="ramPct"></b><small>RAM</small></span>
+    </div>
   </div>
 
   <!-- Controls: a card of its own. -->
@@ -526,6 +537,7 @@ function render(){
   $('playBtn').disabled = !ready();
   $('playTxt').textContent = busy === 'running' ? L('Jogo aberto','Running') : busy === 'preparing' && S.runAfter ? L('Preparando…','Preparing…') : L('Jogar','Play');
   $('playBtn').classList.toggle('loading', busy === 'preparing');
+  pillPath();
   renderFirst();
   $('plStatus').textContent = S.preload && S.preload.bytes ? `${gb(S.preload.bytes)} ${S.preload.own ? L('aprendidos das suas sessões','learned from your sessions') : L('do plano que veio com o launcher','from the plan that came with the launcher')} · ${L('lidos antes de cada partida, conforme a RAM livre','read before each start, as free RAM allows')}`
     : L('Ainda nenhum: a primeira sessão anota o que o jogo lê, e a próxima já começa com isso na memória','None yet: the first session writes down what the game reads, and the next starts with it in memory');
@@ -547,7 +559,7 @@ function render(){
   // "AMD Ryzen 7 5800X3D 8-Core Processor" -> "Ryzen 7 5800X3D"
   const cpu = (pc.cpu || '').replace(/\((R|TM)\)/gi, '').replace(/^(AMD|Intel)\s+/i, '').replace(/^Core\s+/i, 'Core ')
     .replace(/\s+\d+-Core.*$|\s+Processor.*$|\s+CPU.*$|\s+with Radeon.*$/i, '').replace(/\s+/g, ' ').trim();
-  $('cPcS').textContent = [cpu, `${pc.threads} threads`, `${Math.round(pc.ram / 1073741824)} GB RAM`].filter(Boolean).join(' · ');
+  $('cPcS').textContent = [cpu, `${pc.threads} threads`].filter(Boolean).join(' · ');
   $('cPcS').title = pc.cpu || '';
   renderRam();
   // settings
@@ -589,23 +601,21 @@ let R = null;
 function renderRam(){
   const el = $('ram');
   el.hidden = !R || !R.total || !!(S && S.busy === 'running');
-  if (el.hidden) return;
+  if (el.hidden) { $('ramV').textContent = ''; return; }
   const used = R.total - R.avail, pct = Math.min(100, Math.round(used * 100 / R.total));
-  $('ramV').textContent = `${gb(used)} ${L('de','of')} ${gb(R.total)} · ${pct}%`;
-  $('ramBar').style.width = pct + '%';
+  $('ramV').textContent = `RAM ${gb(used)} / ${gb(R.total)}`;
+  $('ramPct').textContent = pct;
+  $('ramRing').style.strokeDashoffset = 100 - pct;
+  // Short of RAM: the ring and the line turn amber; what is free, what the
+  // game wants and what to close are in the tooltip only.
   el.classList.toggle('warn', !!R.warn);
-  const w = $('ramW');
-  w.replaceChildren();
-  if (!R.warn) return;
-  w.append(L(`Só ${gb(R.avail)} livres; o jogo pede uns ${gb(R.wanted)}. `,
-    `Only ${gb(R.avail)} free; the game wants about ${gb(R.wanted)}. `));
-  if (!R.top || !R.top.length) { w.append(L('Feche programas abertos para liberar RAM.', 'Close open programs to free RAM.')); return; }
-  w.append(L('Feche para liberar RAM: ', 'Close to free RAM: '));
-  R.top.forEach(([name, bytes], i) => {
-    const b = document.createElement('b');
-    b.textContent = name;
-    w.append(...(i ? [' · '] : []), b, ' ' + gb(bytes));
-  });
+  el.closest('.side').classList.toggle('warn', !!R.warn);
+  let tip = L(`RAM em uso: ${pct}% · ${gb(R.avail)} livres`, `RAM in use: ${pct}% · ${gb(R.avail)} free`);
+  if (R.warn) {
+    tip += L(` · o jogo pede uns ${gb(R.wanted)}`, ` · the game wants about ${gb(R.wanted)}`);
+    if (R.top && R.top.length) tip += L(' · para liberar, feche: ', ' · to free some, close: ') + R.top.slice(0, 3).map(([n, b]) => `${n} (${gb(b)})`).join(', ');
+  }
+  el.title = $('ramV').title = tip;
 }
 // The progress pill above Play. While preparing it follows the work (W,
 // from the phase and progress messages); otherwise the shaders ready.
@@ -621,7 +631,8 @@ function meter(text, pct, o = {}){
   $('mTxt').title = $('mTxt').textContent;
   const t = $('mTrack');
   t.classList.toggle('indet', !!o.indet);
-  t.style.setProperty('--p', Math.max(0, Math.min(100, pct || 0)) + '%');
+  t.style.setProperty('--pn', Math.max(0, Math.min(100, pct || 0)));
+  pillPath();
   const under = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
   const pctTxt = !loading && pct != null && !o.ok && !o.indet && pct > 0 ? ` · ${pct}%` : '';
   // One line only: while preparing the step, count and time; otherwise the
@@ -655,6 +666,15 @@ function renderMeter(){
   }
 }
 
+// The pill's outline as a path (from the top middle, clockwise), drawn for
+// its size of the moment (it grows into the pill, and the window resizes).
+function pillPath(){
+  const b = $('playBtn'), w = b.offsetWidth + 6, h = b.offsetHeight + 6, m = 4.5, R = h / 2 - m;
+  $('pillPath').setAttribute('d', `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`);
+  $('mTrack').querySelector('svg').setAttribute('viewBox', `0 0 ${w} ${h}`);
+}
+// (Whenever the button's size changes: growing into the pill, the window.)
+new ResizeObserver(pillPath).observe($('playBtn'));
 function play(){
   const li = leftInfo();
   if (S.firstRun) { FR = true; STEP = 0; renderFirst(); send('play'); return; }
