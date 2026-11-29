@@ -10152,6 +10152,13 @@ impl Meter {
                     crate::draw::HALF_VIEWS_SHOWN.load(Ordering::Relaxed)
                 );
             }
+            tracing::info!(
+                "textures blurry instead of black (VICTORY_PRESSURE_LEVELS={}), since start: {} made without their largest levels, {} given them back, {} asks while still no room",
+                crate::resource::pressure_levels(),
+                crate::resource::REDUCED_COUNTS[0].load(Ordering::Relaxed),
+                crate::resource::REDUCED_COUNTS[1].load(Ordering::Relaxed),
+                crate::resource::REDUCED_COUNTS[2].load(Ordering::Relaxed)
+            );
             if crate::resource::held_only() {
                 let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                 let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));

@@ -1228,6 +1228,9 @@ struct Hosted {
     /// The lowest level a view asked for since it had no host copy
     /// ([`want_level`]; `u32::MAX`: none said).
     wanted: std::sync::atomic::AtomicU32,
+    /// Its largest levels left out of the next host copy for want of the
+    /// card's room ([`reduce_levels`]; given back by [`want_level`]).
+    reduced: std::sync::atomic::AtomicU32,
     /// The next host copy takes the place of one with fewer levels.
     grown: std::sync::atomic::AtomicBool,
     /// (coder K, `VICTORY_GPU_ONLY=1`) The room rule skipped its copy (the title still holds the level):
@@ -1444,6 +1447,17 @@ pub(crate) fn want_level(this: This, first: u32) {
     };
     if host.base == 0 || host.base <= base_level(&r.desc, first).max(mip_drop_base(&r.desc)) {
         return;
+    }
+    // A copy made without its largest levels for want of room
+    // ([`reduce_levels`]) gets them back only once the card has room: until
+    // then it stays blurry rather than going back to waiting (black).
+    if r.host.reduced.load(Relaxed) > 0 {
+        if !LAST_ROOM.load(Relaxed) {
+            REDUCED_COUNTS[2].fetch_add(1, Relaxed);
+            return;
+        }
+        r.host.reduced.store(0, Relaxed);
+        REDUCED_COUNTS[1].fetch_add(1, Relaxed);
     }
     r.host.wanted.store(first, Relaxed);
     // Under the lock, as in `let_go_idle`.
@@ -1856,8 +1870,11 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
-            if first != u32::MAX {
-                base = base_level(&r.desc, first).max(dropped);
+            // (`reduce_levels`) Without its largest levels for want of room.
+            let reduced = r.host.reduced.load(Relaxed);
+            if first != u32::MAX || reduced > 0 {
+                let first = if first == u32::MAX { 0 } else { first };
+                base = base_level(&r.desc, first.saturating_add(reduced)).max(dropped);
             } else {
                 base = dropped;
             }
@@ -1987,6 +2004,46 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
 /// which ended runs 20 and 24.
 #[cfg(windows)]
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
+    let room = room_now(memory);
+    // (For copies made without their largest levels: `want_level`.)
+    LAST_ROOM.store(room, std::sync::atomic::Ordering::Relaxed);
+    room
+}
+
+/// How many of a texture's largest levels a first upload may leave out when
+/// the card has no room for it whole (`VICTORY_PRESSURE_LEVELS`, 2 by
+/// default, 0 to 4; 0: none, it waits black as before): a quarter or a
+/// sixteenth of the bytes, blurry instead of black. The levels come back once
+/// the card has room ([`want_level`]). (From eikkapine/victory-amd 803a301,
+/// which took it from VIctory-NVIDIA 873d00c.)
+#[cfg(windows)]
+pub(crate) fn pressure_levels() -> u32 {
+    static LEVELS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LEVELS.get_or_init(|| {
+        std::env::var("VICTORY_PRESSURE_LEVELS").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2).min(4)
+    })
+}
+
+/// Whether the card had room for new textures when last asked ([`room`]).
+#[cfg(windows)]
+static LAST_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Since the start: first uploads made without their largest levels, copies
+/// given their levels back with room, asks for levels while still no room.
+#[cfg(windows)]
+pub(crate) static REDUCED_COUNTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The texture placed at `address` with description `desc` is to be made
+/// without its `levels` largest levels (the card has no room for it whole).
+#[cfg(windows)]
+pub(crate) fn reduce_levels(address: u64, desc: &[u32; 14], levels: u32) {
+    let Some(this) = texture_at(address, desc) else { return };
+    resource(this).host.reduced.store(levels, std::sync::atomic::Ordering::Relaxed);
+    REDUCED_COUNTS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+fn room_now(memory: Option<[u64; 4]>) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     const WITHOUT_BUDGET: u64 = 4 << 30;
     static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -3839,6 +3896,7 @@ fn hand_out_resource(
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
+            reduced: std::sync::atomic::AtomicU32::new(0),
             grown: std::sync::atomic::AtomicBool::new(false),
             spared: std::sync::atomic::AtomicBool::new(false),
             unruled: std::sync::atomic::AtomicBool::new(false),

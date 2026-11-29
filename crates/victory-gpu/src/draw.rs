@@ -3888,7 +3888,39 @@ impl State {
             if !room {
                 let has_its_texture = reupload_when_full()
                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
-                if !has_its_texture {
+                // Or, a first upload, made without its largest level or two:
+                // a quarter or a sixteenth of the bytes, blurry instead of
+                // black until the card has room (`VICTORY_PRESSURE_LEVELS`;
+                // `resource::want_level` gives the levels back). 48 MiB of
+                // such copies a frame at most. (From eikkapine/victory-amd
+                // 803a301, which took it from VIctory-NVIDIA 873d00c.)
+                let reduced = !has_its_texture && {
+                    const TEXTURE_2D_VIEW: u32 = 4;
+                    let levels = crate::resource::pressure_levels();
+                    match heap.handle(index).and_then(crate::descriptor::view) {
+                        Some(View::Placed(false, resource, desc))
+                            if levels > 0 && resource[0] != 1 && desc[1] == TEXTURE_2D_VIEW && crate::resource::held_only() =>
+                        {
+                            static REDUCED: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((u64::MAX, 0));
+                            let bytes = (there.map_or(0, |b| b as u64) >> (2 * levels)).max(1);
+                            let mut s = REDUCED.lock().unwrap_or_else(|e| e.into_inner());
+                            if s.0 != frame {
+                                *s = (frame, 0);
+                            }
+                            let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                            let ok = s.1 + bytes <= 48 << 20
+                                && crate::resource::texture_at(address, &resource)
+                                    .is_some_and(|t| crate::resource::made_copy(t).is_none());
+                            if ok {
+                                s.1 += bytes;
+                                crate::resource::reduce_levels(address, &resource, levels);
+                            }
+                            ok
+                        }
+                        _ => false,
+                    }
+                };
+                if !has_its_texture && !reduced {
                     refused += 1;
                     if full_card_pass() {
                         // Held back for the frames of about four seconds
@@ -3903,8 +3935,8 @@ impl State {
                     }
                     continue;
                 }
-                let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
-                if n == 1 || n.is_multiple_of(500) {
+                let n = if has_its_texture { HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                if n == 1 || n > 0 && n.is_multiple_of(500) {
                     tracing::info!(
                         so_far = n,
                         slot = index,
