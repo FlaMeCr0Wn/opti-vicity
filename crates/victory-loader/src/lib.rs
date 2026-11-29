@@ -36,6 +36,7 @@ mod profile;
 mod stacks;
 #[cfg(windows)]
 mod threads;
+pub mod title_asserts;
 #[cfg(windows)]
 mod thunks;
 #[cfg(windows)]
