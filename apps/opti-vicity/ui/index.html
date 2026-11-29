@@ -145,14 +145,15 @@
   .prog .fg{fill:none;stroke:url(#pillGrad);stroke-width:3.4;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
     transition:stroke-dashoffset .7s var(--ease)}
   .prog.indet .fg{stroke-dasharray:16 84;stroke-dashoffset:0;transition:none;animation:orbit 1.6s linear infinite}
-  /* With a total: the outline in 100 pieces along its path, each the colour
-     of its place in the logo's gradient, so the colour follows the progress
-     (blue at the start, orange when done); a piece lights when the share
-     passes it. */
+  /* With a total: the logo's gradient laid along the whole outline (240
+     overlapping pieces, each the colour of its place: orange at the start,
+     then pink, violet, blue at the end), shown through a mask of one stroke
+     that grows smoothly with the share: one unbroken line drawing itself. */
   .prog:not(.indet) .fg{display:none}
   .prog.indet .segs{display:none}
-  .prog .segs path{fill:none;stroke-width:3.4;stroke-dasharray:1.08 100;opacity:0;transition:opacity .25s linear}
-  .prog .segs path.on{opacity:1}
+  .prog .segs path{fill:none;stroke-width:3.4}
+  #pillMaskPath{fill:none;stroke:#fff;stroke-width:4.4;stroke-linecap:butt;stroke-dasharray:100;stroke-dashoffset:calc(100 - var(--pn,0));
+    transition:stroke-dashoffset .9s var(--ease)}
   @keyframes orbit{to{stroke-dashoffset:-100}}
   .prog .lbl{position:absolute;inset:0;display:flex;align-items:center;gap:14px;padding:0 clamp(16px,1.8vw,24px);
     font-size:clamp(12px,1.3vw,16px);font-weight:500;color:#1c1a29;white-space:nowrap}
@@ -343,7 +344,7 @@
 
   <div class="dock">
     <button class="play" id="playBtn" onclick="play()"><span class="face" id="playTxt">Jogar</span>
-      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3b5ed7"/><stop offset=".3" stop-color="#8a57cb"/><stop offset=".55" stop-color="#ff4db8"/><stop offset=".8" stop-color="#f17673"/><stop offset="1" stop-color="#e98c4c"/></linearGradient></defs><path class="fg" id="pillPath" pathLength="100"/><g class="segs" id="pillSegs"></g></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
+      <span class="prog" id="mTrack"><svg aria-hidden="true"><defs><linearGradient id="pillGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e98c4c"/><stop offset=".2" stop-color="#f17673"/><stop offset=".45" stop-color="#ff4db8"/><stop offset=".7" stop-color="#8a57cb"/><stop offset="1" stop-color="#3b5ed7"/></linearGradient></defs><mask id="pillMask" maskUnits="userSpaceOnUse"><path id="pillMaskPath" pathLength="100"/></mask><path class="fg" id="pillPath" pathLength="100"/><g class="segs" id="pillSegs" mask="url(#pillMask)"></g></svg><span class="lbl"><span id="mTxt"></span><b id="mPct"></b></span></span></button>
     <div class="steps" id="steps" hidden></div>
     <div class="mnote" id="mNote"></div>
     <div class="row2">
@@ -631,11 +632,6 @@ function meter(text, pct, o = {}){
   const t = $('mTrack');
   t.classList.toggle('indet', !!o.indet);
   t.style.setProperty('--pn', Math.max(0, Math.min(100, pct || 0)));
-  const lit = Math.round(Math.max(0, Math.min(100, pct || 0)));
-  $('pillSegs').querySelectorAll('path').forEach((seg, i) => {
-    const on = i < lit;
-    if (seg.classList.contains('on') !== on) { seg.style.transitionDelay = on ? `${Math.max(0, i - (lit - 12)) * 18}ms` : '0ms'; seg.classList.toggle('on', on); }
-  });
   pillPath();
   const under = [o.step, o.count, o.eta].filter(Boolean).join(' · ');
   const pctTxt = !loading && pct != null && !o.ok && !o.indet && pct > 0 ? ` · ${pct}%` : '';
@@ -683,13 +679,19 @@ function pillPath(){
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   const d = `M ${w / 2} ${m} H ${w - m - R} A ${R} ${R} 0 0 1 ${w - m - R} ${h - m} H ${m + R} A ${R} ${R} 0 0 1 ${m + R} ${m} Z`;
   $('pillPath').setAttribute('d', d);
-  const segs = $('pillSegs');
+  $('pillMaskPath').setAttribute('d', d);
+  const mask = $('pillMask');
+  mask.setAttribute('x', -10); mask.setAttribute('y', -10); mask.setAttribute('width', w + 20); mask.setAttribute('height', h + 20);
+  const segs = $('pillSegs'), N = 240, step = 100 / N;
   if (!segs.children.length) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < N; i++) {
       const seg = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       seg.setAttribute('pathLength', '100');
-      seg.style.strokeDashoffset = -i;
-      seg.style.stroke = logoColour(i / 99);
+      // Each piece twice as long as its step: the next covers its end, no seam.
+      // (Never past the end of the outline: it would show again at its start.)
+      seg.style.strokeDasharray = `${Math.min(step * 2, 100 - i * step)} 200`;
+      seg.style.strokeDashoffset = -i * step;
+      seg.style.stroke = logoColour(1 - i / (N - 1));
       segs.append(seg);
     }
   }
@@ -735,7 +737,7 @@ let FR = false, STEP = 0;
 const STEPS = [
   ['Traduzir os shaders do jogo', "Translate the game's shaders", /Traduzindo|Translating/, ''],
   ['Compilar todos os pipelines', 'Compile every pipeline', /todos os shaders|every shader|Compilando|Compiling/, 'o mais demorado|the longest'],
-  ['Carregar os arquivos do jogo na memória', "Load the game's files into memory", /arquivos do jogo|game's files/, ''],
+  ['Carregar os arquivos do jogo na memória', "Load the game's files into memory", /arquivos|game's files/, ''],
   ['Abrir o jogo', 'Start the game', /Iniciando|Starting/, ''],
 ];
 function stepFrom(text){ STEPS.forEach(([, , re], i) => { if (re.test(text || '') && i > STEP) STEP = i; }); }
@@ -924,7 +926,7 @@ function demoRun(){
   st({busy:'preparing', runAfter:true});
   const tr = L('Traduzindo os shaders do jogo', "Translating the game's shaders");
   const all = L('Preparando todos os shaders', 'Preparing every shader');
-  const files = L('Carregando os arquivos do jogo na memória', "Loading the game's files into memory");
+  const files = L('Carregando arquivos na memória', "Loading the game's files into memory");
   const seq = [[300, {t:'phase', text:tr}]];
   for (let i = 1; i <= 10; i++) seq.push([180, {t:'progress', done:i*2569, total:25690, phase:tr}]);
   seq.push([300, {t:'phase', text:all}]);

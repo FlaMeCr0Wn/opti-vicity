@@ -137,7 +137,7 @@ pub fn warm_files(game: &Path, cache: &Path, post: &impl Fn(Event)) {
     if total == 0 {
         return;
     }
-    post(Event::Phase(t("Carregando os arquivos do jogo na memória", "Loading the game's files into memory").into()));
+    post(Event::Phase(t("Carregando arquivos na memória", "Loading the game's files into memory").into()));
     let started = std::time::Instant::now();
     let deadline = started + std::time::Duration::from_secs(90);
     let mut buffer = vec![0u8; 1 << 20];
