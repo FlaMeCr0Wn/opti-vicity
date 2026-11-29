@@ -49,7 +49,7 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   (laranja → coral → rosa → roxo → azul, amostrado das letras; `LOGO_STOPS`), **sem brilho**: a faixa
   de cores fica inteira ao longo do contorno (240 pedaços sobrepostos, sem emenda) e uma máscara de
   um traço só (`#pillMaskPath`, ponta reta) cresce suave com a porcentagem. Nada de acender em blocos. `pillPath()` mede a pílula à fração de
-  pixel; sem total, um traço corre em volta. Fase à esquerda, % à direita no mesmo degradê.
+  pixel; sem total, um traço corre em volta. Fase à esquerda, % à direita, em preto.
 - Uma linha de texto discreta sob a pílula (estado, aviso de primeira vez). Na primeira vez, quatro
   barrinhas mostram a etapa (traduzir → compilar → carregar arquivos → abrir).
 - **Configurações**: cartão escuro (`--card #2a2833`), cantos 26 px, marca à esquerda, título
