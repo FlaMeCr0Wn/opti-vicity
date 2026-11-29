@@ -887,6 +887,25 @@ fn on_page(text: &str) {
                 }
             }
         }
+        // Settings > Shaders > Make the seed: this PC's book into seed\ beside
+        // the launcher, for a release (`crate::preload::export_seed`).
+        "seed" => match crate::preload::export_seed(&settings::cache_dir()) {
+            Ok(dir) => {
+                send_alert(
+                    t("Semente pronta", "Seed ready"),
+                    &format!(
+                        "{}\n\n{}",
+                        dir.display(),
+                        t(
+                            "Mande esta pasta seed junto com o launcher (ao lado do opti-vicity.exe): quem baixar prepara tudo já na primeira vez, sem jogar uma sessão travando antes. Ela fica fora do repositório (tem shaders do jogo).",
+                            "Ship this seed folder with the launcher (beside opti-vicity.exe): whoever downloads it prepares everything on the first run, without a stuttering session first. It stays out of the repository (it holds the game's shaders).",
+                        )
+                    ),
+                );
+                open("explorer.exe", &format!("\"{}\"", dir.display()));
+            }
+            Err(why) => send_alert(t("Não foi possível gerar a semente", "Could not make the seed"), &why),
+        },
         "logs" => {
             let logs = work::logs_folder();
             let _ = std::fs::create_dir_all(&logs);

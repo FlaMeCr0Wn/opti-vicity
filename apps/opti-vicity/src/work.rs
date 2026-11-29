@@ -64,8 +64,12 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         if first {
             crate::preload::seed_book(&plan.cache);
         }
-        if first || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
-            match prepare(&plan, first, &post) {
+        // A session wrote pipelines never compiled (new areas, missions):
+        // only those are compiled before the game starts (`warm` keeps what
+        // it made, `warm-done.txt`), so they do not stall it either.
+        let grown = !first && !crate::preload::book_prepared(&plan.cache);
+        if first || grown || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
+            match prepare(&plan, first, grown, &post) {
                 Ok(none) => recorded_none = none,
                 Err(why) => {
                     post(Event::Failed(why));
@@ -75,7 +79,7 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         }
         post(Event::Prepared { recorded_none });
         if plan.run {
-            crate::preload::warm_files(&plan.game, &post);
+            crate::preload::warm_files(&plan.game, &plan.cache, &post);
             if STOPPED.load(Ordering::Relaxed) {
                 post(Event::Failed(STOPPED_TEXT.into()));
                 return;
@@ -106,7 +110,7 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
 
 /// Shaders translated, then the pipelines the game was seen using compiled.
 /// Ok(true): there were no pipelines written down yet (a first session).
-fn prepare(plan: &Plan, first: bool, post: &impl Fn(Event)) -> Result<bool, String> {
+fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Result<bool, String> {
     let _ = std::fs::create_dir_all(&plan.cache);
     let log_path = settings::logs_dir().join("prepare.log");
     let log =
@@ -134,7 +138,7 @@ fn prepare(plan: &Plan, first: bool, post: &impl Fn(Event)) -> Result<bool, Stri
         // driver's cache; `warm-done.txt` lets a stopped one go on). Those
         // never drawn yet are what made the 0.5-2 s waits on first visits.
         // The first run always (`crate::preload`).
-        let full = first || plan.force_prepare && !plan.run;
+        let full = first || grown || plan.force_prepare && !plan.run;
         // (Half the logical cores: Neptune measured 16 processes running the
         // driver out of memory.)
         let jobs = std::thread::available_parallelism()
@@ -152,6 +156,8 @@ fn prepare(plan: &Plan, first: bool, post: &impl Fn(Event)) -> Result<bool, Stri
                     "Preparando todos os shaders",
                     "Preparing every shader",
                 )
+            } else if grown && !plan.force_prepare {
+                t("Preparando os shaders novos", "Preparing the new shaders")
             } else if full {
                 // Short, above Play; the page adds the disk it takes and puts
                 // the count inside the bar. (If stopped, it goes on where it
@@ -186,8 +192,9 @@ fn prepare(plan: &Plan, first: bool, post: &impl Fn(Event)) -> Result<bool, Stri
         );
         // A full preparation of a real book: the first run is done. (With
         // no book yet, the next start does it, after the first session wrote one.)
-        if first || plan.force_prepare && !plan.run {
+        if first || grown || plan.force_prepare && !plan.run {
             crate::preload::mark_first_run(&plan.engine, &plan.cache);
+            crate::preload::mark_book(&plan.cache);
         }
     }
     Ok(recorded_none)

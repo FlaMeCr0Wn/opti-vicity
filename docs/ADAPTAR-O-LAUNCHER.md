@@ -75,21 +75,70 @@ Tudo em `src/preload.rs`, chamado de `work.rs`:
    `known-shaders.bin`, gravados pelas sessões de jogo), então não haveria o que compilar. A release
    pode trazer o livro das sessões do desenvolvedor em **`seed\`** ao lado do `.exe`; ele é copiado
    para o cache quando o cache não tem. Para gerar: jogue bastante (cidade, carro, missões) com o
-   launcher, feche e copie `%LOCALAPPDATA%\opti-vicity\cache\pipelines\known-pipelines.bin` e
-   `known-shaders.bin` para `seed\`. **Não vai para o repositório** (contém shaders do jogo).
+   launcher, feche e aperte **Configurações → Shaders → Gerar semente** (`preload::export_seed`:
+   copia `known-pipelines.bin`, `known-shaders.bin` e o plano de pré-carga para `seed\` ao lado do
+   `.exe`). **Não vai para o repositório** (contém shaders do jogo): vai no zip da release.
    Sem semente, a primeira sessão anota o livro e a preparação completa acontece no início seguinte.
-3. **Arquivos do jogo na RAM.** Enquanto não houver um plano deste PC, a sessão grava o log de
-   streaming do motor (`VICTORY_DSTORAGE_LOG`, ~0,3 GB/h, apagado depois). Ao fechar, as leituras
-   dos primeiros 4 min viram um plano (`%LOCALAPPDATA%\opti-vicity\preload-<tamanho do exe>.tsv`,
-   até 3 GB, trechos juntados). Antes de cada partida o plano é lido uma vez (até 60 s), e o Windows
-   fica com esses trechos no cache de arquivos: o carregamento e a primeira área não esperam o disco.
-   A quantidade segue a RAM livre (`ram::wanted()` reservado para o jogo; 256 MB a 3 GB). A release
-   também pode trazer `seed\preload.tsv`.
+3. **Arquivos do jogo na RAM (contra as travadas andando e dirigindo).** Toda sessão grava o log de
+   streaming do motor (`VICTORY_DSTORAGE_LOG`, ~0,3 GB/h, apagado depois). Ao fechar, **tudo** o que o
+   jogo leu (o carregamento e depois o mundo chegando enquanto se anda e dirige) é somado ao plano das
+   sessões anteriores (`%LOCALAPPDATA%\opti-vicity\preload-<tamanho do exe>.tsv`, até 8 GB, trechos
+   juntados), **na ordem em que o jogo precisou**. Antes de cada partida o plano é lido nessa ordem
+   (até 90 s): primeiro os arquivos do próprio cache que o jogo lê logo no início
+   (`pipeline-pack.bin`, `host-pipelines.bin`, o livro; `preload::cache_files`), depois os trechos do
+   jogo, até onde a RAM livre deixa (`ram::wanted()` fica reservado para o jogo; 256 MB a 8 GB). O
+   Windows mantém isso no cache de arquivos, e o streaming do mundo sai da memória em vez do disco.
+   Quanto mais se joga, mais do mapa fica coberto. A release também pode trazer `seed\preload.tsv`.
+   *Limite honesto*: isto tira as esperas de disco; travadas de CPU/GPU do motor (muitos desenhos de
+   uma vez) não mudam com pré-carga.
+4. **Shaders novos antes de cada partida.** Cada sessão anota no livro os pipelines que o jogo criou
+   (áreas novas, missões). Se o livro cresceu desde a última preparação (`opti-book-prepared.txt`:
+   tamanhos dos dois arquivos), o Jogar roda `warm` completo antes de abrir; ele pula o que já fez
+   (`warm-done.txt`), então só os novos são compilados ("Preparando os shaders novos"). Sem isso eles
+   só seriam compilados se a pessoa apertasse Preparar, e travariam na primeira visita.
 
-Os três aparecem na página: etapas na pílula e "Arquivos pré-carregados na memória" na aba Shaders.
+Todos aparecem na página: etapas na pílula e "Arquivos pré-carregados na memória" na aba Shaders.
 Testes: `cargo test --release -p opti-vicity` (inclui os de `preload.rs`).
 
-## 4. Apontar para outra build do motor
+## 4. Fazer funcionar no PC de quem recebeu (passo a passo para a IA)
+
+Siga na ordem; pare e conserte no primeiro passo que falhar.
+
+1. **Pré-requisitos**: Windows 11, Rust 1.98.1 (`rust-toolchain.toml`), Visual Studio 2022 Build
+   Tools com C++ e Windows SDK (o `rc.exe` embute ícone e manifesto), e o **WebView2 Runtime** (vem
+   no Windows 11; sem ele o launcher abre a janela simples antiga, `main.rs`).
+2. **Aplicar as mudanças** (se vieram como patches) no repositório, a partir do commit `6245fcd`:
+   `git am 000*.patch`. Se a base for outra, `git am -3` e resolva os conflitos mantendo as duas
+   coisas (as mudanças daqui ficam quase todas em `apps/opti-vicity`).
+3. **Compilar**: `cargo build --release --locked -p victory -p opti-vicity`, depois
+   `cargo test --release -p opti-vicity` e `cargo clippy --release -p opti-vicity`.
+4. **Montar a pasta** (seção 7): `opti-vicity.exe` em cima, `victory.exe` em `bin\`, e ao lado, se a
+   pessoa tiver, `background.png` e `title.png` (arte, fora do repositório).
+5. **Primeira abertura**: abrir o `.exe`, escolher a pasta do jogo (a que tem
+   `game_scarlett_master.exe` e `shaders.rpf`) e apertar **Jogar**. Esperado, na pílula:
+   "Etapa 1 de 4 · Traduzindo os shaders do jogo" (~25 mil, minutos), depois "Preparando todos os
+   shaders" (só se já houver livro ou semente; 20–60 min), "Carregando os arquivos do jogo na
+   memória" e o jogo abre. Sem livro nem semente, a etapa 2 é pulada e acontece no início seguinte.
+6. **Placa NVIDIA**: no Painel de Controle da NVIDIA, *Gerenciar as configurações em 3D → Tamanho do
+   cache do sombreador → 100 GB ou Ilimitado*. Com o limite padrão o driver apaga o que foi preparado
+   e as travadas voltam (o launcher avisa na aba Shaders).
+7. **Gerar a semente** depois de uma sessão longa (Configurações → Shaders → Gerar semente) e mandá-la
+   na pasta `seed\` junto com a release.
+8. **Conferir**: na aba Shaders, "N de N prontos"; no jogo, F10 mostra o painel. Áreas novas não devem
+   travar mais de uma vez; se travarem sempre, o cache do driver está sendo apagado (passo 6).
+
+Onde olhar quando algo dá errado (`%LOCALAPPDATA%\opti-vicity\logs`):
+
+| Sintoma | Onde | O que costuma ser |
+|---|---|---|
+| "victory.exe não encontrado" | página | `bin\victory.exe` ausente ao lado do launcher. |
+| A preparação falha | `prepare.log` | Um programa travou o driver: o launcher o põe em `cache\leave-out.txt` e segue no próximo início. |
+| O jogo fecha com erro | `game.log` (e o aviso do launcher, `crash.rs`) | Memória (feche programas), Smart App Control bloqueando, ou um pipeline do driver. |
+| O pré-carregamento não fez nada | `preload.log` | Ainda sem plano (a primeira sessão aprende), ou pouca RAM livre (o orçamento cai para 256 MB). |
+| Janela branca / sem página | — | WebView2 ausente ou antigo: instale o WebView2 Runtime (Evergreen). |
+| SmartScreen avisa | — | O exe não é assinado: "Mais informações" → "Executar assim mesmo". |
+
+## 5. Apontar para outra build do motor
 
 O launcher procura `victory.exe` em `bin\` ao lado dele (ou ao lado dele mesmo), em
 `settings::engine()`. Para usar outra build, troque o arquivo ou mude essa função. Quando o
@@ -97,7 +146,7 @@ O launcher procura `victory.exe` em `bin\` ao lado dele (ou ao lado dele mesmo),
 roda de novo, incluindo a primeira vez completa. Se você mudar algo que altera as traduções sem
 trocar o exe, suba a constante `PREPARED_FOR`.
 
-## 5. Perfil para outra placa (`settings::environment`)
+## 6. Perfil para outra placa (`settings::environment`)
 
 As variáveis `VICTORY_*` que o motor recebe estão em `environment()`. O launcher **apaga** qualquer
 `VICTORY_*` herdado do sistema (menos `VICTORY_DATA_DIR`), então o perfil é só o que está ali.
@@ -120,7 +169,7 @@ ponto de partida para placas fracas, **confirme no seu motor antes**:
 Regra para qualquer ajuste de perfil: **mude uma coisa por vez e meça** no mesmo save e no mesmo
 trajeto (o modo diagnóstico grava cada quadro longo), sempre com o PC livre.
 
-## 6. Montar o pacote para alguém
+## 7. Montar o pacote para alguém
 
 ```
 opti-vicity\
@@ -130,14 +179,14 @@ opti-vicity\
   title.png                (opcional: a arte do título, ≤ 400 KB)
   seed\known-pipelines.bin (opcional, recomendado: o livro-semente)
   seed\known-shaders.bin
-  seed\preload.tsv         (opcional: plano de pré-carga)
+  seed\preload.tsv         (opcional: plano de pré-carga; o botão Gerar semente já copia os três)
 ```
 
 Compilar: `cargo build --release --locked -p victory -p opti-vicity` (Rust 1.98.1 + VS 2022 C++ com
 Windows SDK). Antes de entregar: `cargo test --release -p opti-vicity` e
 `cargo clippy --release -p opti-vicity`.
 
-## 7. Checklist ao terminar uma mudança
+## 8. Checklist ao terminar uma mudança
 
 - [ ] Testes e clippy passam.
 - [ ] A página funciona no modo demo (todas as telas: início, primeira vez, preparando, configurações, controles, diálogos).
