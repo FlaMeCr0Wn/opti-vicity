@@ -10730,6 +10730,7 @@ impl Host {
             crate::info::note_output(width, height);
             crate::overlay::start(hwnd, self.adapter.clone());
             self.log_video_memory("right after the swap chain is made");
+            self.log_card_mapping();
             Ok(Presenter {
                 swap_chain,
                 width,
@@ -10962,6 +10963,33 @@ impl Host {
             tracing::info!(supported, "card memory the CPU maps");
             supported
         })
+    }
+
+    /// Says once, at the start, whether the card's memory can be mapped by the
+    /// CPU (a resizable BAR) and which of the ways that use it are on, so a
+    /// run's log shows what was measured: `VICTORY_WC_BAR` (title buffers in
+    /// write-combined memory: one copy there instead of two sides),
+    /// `VICTORY_WINDOWS_BAR_MB` (windows outside buffers, few with the lazy
+    /// GPU view) and `VICTORY_SEND_BAR` (what submissions send up).
+    pub(crate) fn log_card_mapping(&self) {
+        let supported = self.mapped_card_memory();
+        let (wc, windows_mb, send) =
+            (crate::shadow::wc_bar(), crate::shadow::window_mapped_most() >> 20, send::on_card());
+        if supported {
+            tracing::info!(
+                wc_bar = wc,
+                windows_bar_mb = windows_mb,
+                send_bar = send,
+                "card memory the CPU maps (resizable BAR) is there; the ways that use it: VICTORY_WC_BAR, VICTORY_WINDOWS_BAR_MB, VICTORY_SEND_BAR"
+            );
+        } else if wc || windows_mb > 0 || send {
+            tracing::warn!(
+                wc_bar = wc,
+                windows_bar_mb = windows_mb,
+                send_bar = send,
+                "card memory the CPU maps is asked for but not there (resizable BAR off, or the system or driver does not offer it): those switches do nothing"
+            );
+        }
     }
 
     /// A buffer in the card's own memory that the CPU maps, shaders read and

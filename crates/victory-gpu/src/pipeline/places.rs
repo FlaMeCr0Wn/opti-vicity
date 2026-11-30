@@ -1094,6 +1094,12 @@ static PLACES: OnceLock<Option<Places>> = OnceLock::new();
 pub(crate) fn start(device: &ID3D12Device) {
     PLACES.get_or_init(|| {
         if off() || plain() {
+            tracing::info!(
+                plain = plain(),
+                "static sampler places off (VICTORY_LIBRARY_STATIC_SAMPLERS={}): pipelines with static samplers are {}",
+                if plain() { 1 } else { 0 },
+                if plain() { "kept under their plain names" } else { "made by the driver every run" }
+            );
             return None;
         }
         Places::start(device, &super::library::folder()?)

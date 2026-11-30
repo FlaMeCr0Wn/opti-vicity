@@ -312,13 +312,11 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_AMBIENT_AIR", "1.5"),
         // First visits: wait up to 2 s for a pipeline still compiling instead of skipping the draw.
         ("VICTORY_PIPELINE_WAIT_MS", "2000"),
-        // Pipelines with static samplers are made each session, never loaded
-        // from the library: loaded in another process they read through the
-        // wrong samplers. The probe (examples/sampler_order_probe) passed on a
-        // 3080 Ti, but the game did not (2026-11-29: posterized light with
-        // halos whenever they came from the library, smooth when made in the
-        // run, the clean test).
-        ("VICTORY_LIBRARY_STATIC_SAMPLERS", "0"),
+        // VICTORY_LIBRARY_STATIC_SAMPLERS is left unset: pipelines with static
+        // samplers come from the library by the places of their samplers,
+        // checked on the card every run (`victory_gpu::pipeline::places`).
+        // Their plain names (=1) gave posterized light with halos
+        // (2026-11-29); =0 makes them every session, as before.
         // One interpolation mode per signature register (the notes' A4): 45
         // programs failed DXIL validation without it (foliage, colours, face
         // light), and texture reuploads went 54 -> 34 with no fps cost. The
