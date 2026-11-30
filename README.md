@@ -268,6 +268,7 @@ opti-vicity stands on these projects. Their READMEs are kept in
 | [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) | DLSS and DLSS frame generation through NVIDIA Streamline, the render-scale patch, the F1 settings menu it inspired, the way of fetching NVIDIA's files and the open-water fix. |
 | [gleaf-6/VIctory-7900XTX-](https://github.com/gleaf-6/VIctory-7900XTX-) | AMD FSR 3 frame generation on the host. |
 | [crossducking/RAZDA4A-XEN](https://github.com/crossducking/RAZDA4A-XEN) | The fix for AMD's shader compiler crash (`getDimensions`). |
+| [ProjectLeonida/mandy](https://github.com/ProjectLeonida/mandy) (Leonida Continued) | Shader translation fixes (BC7, saturate, SCC), the null constant view, waiting once for each pipeline and the places of static samplers that let the pipeline library keep pipelines with them (`pipeline/places.rs`). |
 
 The git history keeps the line: `ee36438` imports Yaekai's master as it was on 2026-11-26, and the commits after it are
 opti-vicity's.

@@ -279,9 +279,10 @@ thread_local! {
 /// run, the image was smooth). Every loaded pipeline with static samplers
 /// may read through another one's: other filters, address modes, levels
 /// and comparisons.
-/// shortcut: they are compiled every run (the driver's own cache on disk
-/// makes that quick); a fixed order of static samplers made before any
-/// pipeline would let the library keep them again.
+/// Now (`places`): kept under a name that holds their samplers' places when
+/// the run's places are checked to be the library's; this guard is set
+/// for the others (a sampler new to the run, places that differ,
+/// `VICTORY_LIBRARY_STATIC_SAMPLERS=0`).
 pub(crate) fn with_static_samplers(samplers: bool) -> StaticSamplers {
     StaticSamplers(STATIC_SAMPLERS.replace(samplers && !static_samplers_kept()))
 }
@@ -446,7 +447,7 @@ pub(crate) fn trim() {
     }
 }
 
-struct Library {
+pub(super) struct Library {
     library: ID3D12PipelineLibrary1,
     /// The blob the library was made from: it must outlive the library.
     _blob: Blob,
@@ -490,6 +491,50 @@ const NEXT_FILE: &str = "host-pipelines.next";
 const EARLY_FILE: &str = "early-pipelines.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
+
+/// The host's library, for what is kept in it beside title pipelines
+/// ([`super::places`]).
+pub(super) fn host_library() -> Option<&'static Library> {
+    library()
+}
+
+impl Library {
+    /// The pipeline stored as `name`, loaded by `load`; `None` if it is not
+    /// there with that description.
+    pub(super) fn load(
+        &self,
+        name: &str,
+        load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
+    ) -> Option<ID3D12PipelineState> {
+        let wide = HSTRING::from(name);
+        let loaded = {
+            let _all = one_call();
+            let _one = same_name(name);
+            let _call = call("load", name);
+            load(&self.library, PCWSTR(wide.as_ptr())).ok()
+        };
+        // The load read the library's file (see `trim`).
+        LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
+        TRIMMED.store(false, Ordering::Relaxed);
+        loaded
+    }
+
+    /// Stores `pso` as `name` (with the next save); false if the name is
+    /// taken.
+    pub(super) fn store(&self, name: &str, pso: &ID3D12PipelineState) -> bool {
+        let wide = HSTRING::from(name);
+        let _all = one_call();
+        let _stores = self.saving.read().unwrap_or_else(|e| e.into_inner());
+        let _call = call("store", name);
+        // SAFETY: a live pipeline; a name already stored is refused, which
+        // leaves the library as it was.
+        let stored = unsafe { self.library.StorePipeline(PCWSTR(wide.as_ptr()), pso) }.is_ok();
+        if stored {
+            self.added.fetch_add(1, Ordering::Relaxed);
+        }
+        stored
+    }
+}
 
 fn library() -> Option<&'static Library> {
     static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();

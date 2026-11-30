@@ -749,8 +749,12 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        // Its static samplers have their places in the driver's table first
-        // (`sampler_order`): the same in every run.
+        // A pipeline with static samplers is in the library by the places of
+        // its samplers, or not at all (`places`); asked before the root
+        // signature gives a sampler new to this run a place.
+        let library = super::places::library_use(&host.device, &samplers);
+        // Without the places held: its static samplers have their places in
+        // the driver's table first (`sampler_order`), for the driver's cache.
         super::sampler_order::before(&host.device, &samplers);
         let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
             Ok(root) => root,
@@ -759,9 +763,11 @@ impl HostPipeline {
                 return None;
             }
         };
-        // Not from the library if it has static samplers (their places in the
-        // driver's table differ between runs: `library::with_static_samplers`).
-        let _samplers = super::library::with_static_samplers(!samplers.is_empty());
+        // Not from the library if its static samplers' places are not known
+        // to be those of the library's pipelines (`places`,
+        // `library::with_static_samplers`); else under a name that holds them.
+        let _samplers = super::library::with_static_samplers(library.skips());
+        let placed = |name: String| library.name(&name).unwrap_or(name);
         let code = |i: usize| {
             stages.get(i).and_then(|(s, _)| s.translated()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
@@ -778,7 +784,7 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
-            let name = super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
+            let name = placed(super::library::name("compute", &root_blob, &[&code_bytes(&code(0))], ""));
             let made = super::library::pipeline(
                 &name,
                 // SAFETY: the description points at live data.
@@ -837,12 +843,12 @@ impl HostPipeline {
             // load from the library without one (see `mesh_pipeline`); a
             // new name keeps such entries, stored before, from being
             // looked up again.
-            let name = super::library::name(
+            let name = placed(super::library::name(
                 "mesh triangles",
                 &root_blob,
                 &[&code_bytes(&code(0)), &code_bytes(&code(1))],
                 &state,
-            );
+            ));
             let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
                 Ok(pso) => pso,
                 Err(e) => {
@@ -914,19 +920,21 @@ impl HostPipeline {
         };
         // A pipeline with the geometry stage has a name of its own in the
         // library; the others keep theirs.
-        let name = |gs: Option<&Vec<u8>>| match gs {
-            Some(gs) => super::library::name(
-                "graphics rectangles",
-                &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
-                &state,
-            ),
-            None => super::library::name(
-                "graphics",
-                &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
-                &state,
-            ),
+        let name = |gs: Option<&Vec<u8>>| {
+            placed(match gs {
+                Some(gs) => super::library::name(
+                    "graphics rectangles",
+                    &root_blob,
+                    &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                    &state,
+                ),
+                None => super::library::name(
+                    "graphics",
+                    &root_blob,
+                    &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                    &state,
+                ),
+            })
         };
         let make = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, name: &str| {
             if depth_bounds {

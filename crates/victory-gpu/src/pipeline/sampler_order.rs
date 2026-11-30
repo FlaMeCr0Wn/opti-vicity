@@ -242,7 +242,7 @@ impl Order {
 /// created: the listed ones have their places by then, and each of these
 /// that is new takes the next one.
 pub(crate) fn before(device: &ID3D12Device, samplers: &[D3D12_STATIC_SAMPLER_DESC]) {
-    if samplers.is_empty() || !on() {
+    if samplers.is_empty() || !on() || super::places::held() {
         return;
     }
     let mut order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
