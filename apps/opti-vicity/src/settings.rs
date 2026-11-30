@@ -291,9 +291,15 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_BAKE_TEXTURES_MS", "10000"),
         ("VICTORY_HEAP_PASS_MAX", "0"),
         ("VICTORY_HEAP_CHANGED_MAX", "0"),
+        // The last four are the title's motion blur, its first pass (the
+        // downsample, four variants), so the later passes find no movement
+        // and blur nothing: the blur is by one frame's movement, so below
+        // the console's 30 fps its smears grow and its tiles show as blocks
+        // of an older picture on camera turns. voidopcode/vilocity a0aa988,
+        // as Leonida Continued (ProjectLeonida/mandy) leaves it out.
         (
             "VICTORY_SKIP_PIPELINES",
-            "02384a60fda6f2d0,731a39171b568298",
+            "02384a60fda6f2d0,731a39171b568298,51e19585b4753814,aaabcd7a8ec90db8,9f3ecb8d133084bf,2a00e6082220d9a5",
         ),
         ("VICTORY_WC_NO_BACK", "1"),
         ("VICTORY_WC_NO_BACK_MIN_KB", "1024"),
