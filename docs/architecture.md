@@ -39,6 +39,7 @@ Converting them ahead of time from files is only a warm-up.
 | `victory-pipeline` | converter trait, content-addressed cache |
 | `victory-game` | the title-specific formats, build identities, hooks |
 | `apps/victory` | command-line front end |
+| `apps/opti-vicity` | the Windows launcher (game folder, preparation, settings by card, Play) |
 | `xtask` | asset-policy check, git hooks |
 | `tests/fixtures/hle-probe` | a stand-in "title" (our own code) for loader tests |
 

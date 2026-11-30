@@ -3,8 +3,11 @@
 opti-vicity starts from [Yaekai/victory-scarlett-3070](https://github.com/Yaekai/victory-scarlett-3070), which in turn
 builds on Op-lite/victory-scarlett, codec-d/cool_fox, fxceless/victory-fork and Marvisak/VIctory. Their READMEs are kept
 here unchanged, for their history, their measurements and their credits. Paths and launchers they mention may no longer
-exist in this repository: `Play-Scarlett.cmd` and `Play-VIctory.cmd` were removed from the root (the opti-vicity
-launcher replaces them); `scripts/play-scarlett.ps1`, `scripts/play-3070.ps1` and `scripts/play.ps1` are still there.
+exist in this repository: `Play-Scarlett.cmd`, `Play-VIctory.cmd`, `scripts/play-scarlett.ps1` and `scripts/play.ps1`
+were removed (the opti-vicity launcher replaces them), and so was the base's `tools/` folder (its measuring scripts,
+Ghidra scripts, patches and session notes, `tools/docs`): they pointed at the former owner's folders, and all of it
+is kept in git history at commit ee36438 (`git show ee36438:tools/docs/<file>`). `scripts/play-3070.ps1` is still
+there: the launcher's settings come from it.
 
 ---
 
