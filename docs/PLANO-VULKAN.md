@@ -74,6 +74,14 @@ Uma chave escolhe o backend (`VICTORY_BACKEND=vulkan`); o D3D12 segue funcionand
 A decisão de qual tipo cada alocação é usa o que já sabemos dela (o que o jogo pede ao XMem/D3D12.X
 e o que o motor já mede hoje: `knownwrites`, `titlewrite`, os medidores de cópia).
 
+**Variante com Resizable BAR (ver seção 7.1):** quem entrega memória ao jogo é a nossa camada (XMem).
+Em vez de dar ao jogo memória comum e copiá-la para a placa, ela pode dar um endereço que já é VRAM
+visível pela CPU: o jogo escreve direto na placa e a GPU lê na velocidade da VRAM, sem espelho. É o
+efeito do Valhalla-xmem, feito do lado de cá do driver. Pede ReBAR ligado (hoje este PC enxerga só
+214 MiB da VRAM pela CPU) e que o jogo não dependa de endereços fixos para essa memória (a verificar:
+os logs mostram a memória da GPU do jogo numa faixa própria, perto de `0x9_0000_0000`). Leituras da
+CPU nessa memória são lentas (sem cache): o que o jogo lê de volta precisa de outro caminho.
+
 ### 4.2 Shaders
 
 - Um emissor SPIR-V novo sobre a mesma IR que o emissor DXIL usa (`ir`, `structure`, `resource`
@@ -128,7 +136,8 @@ diferença contra o DXIL. O jogo ainda roda em D3D12.
 antigo (espelhos), para mudar uma coisa por vez.
 
 **Fase 3: modelo de memória novo** (seção 4.1), medido contra a fase 2: commit livre, faltas de
-página, quadro de entrada.
+página, quadro de entrada. A variante com ReBAR não depende do Vulkan: pode ser testada antes, no
+backend D3D12 (heaps de upload na GPU), se o usuário ligar o ReBAR.
 
 **Fase 4: jogo inteiro e paridade visual.** Mesmo save e trajeto, comparado com o D3D12 e com
 gravações do console.
@@ -147,6 +156,36 @@ gravações do console.
 - **Ray tracing** (`fork-ray-tracing.md`): fica para depois da fase 4.
 - **Tempo**: meses de trabalho em paralelo à manutenção do backend D3D12.
 
+### 7.1 O que o Valhalla-xmem mostra (lido em 2026-11-30)
+
+[Skrills68/Valhalla-xmem](https://github.com/Skrills68/Valhalla-xmem), sobre
+[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (GPL-3.0-or-later). Lido, não
+compilado nem rodado.
+
+- **O que faz:** no Linux com placa AMD e ReBAR, o motor continua em D3D12 sobre o vkd3d-proton; um
+  patch de ~1.500 linhas no driver Mesa (RADV) põe a VRAM nos mesmos endereços de CPU que o jogo usa
+  (exporta a memória da placa e a mapeia por cima dos endereços do jogo). O jogo escreve direto na
+  placa; nada é copiado a cada quadro, como no console.
+- **O que mede:** RX 9070 XT, 2560x1440, Series X: 67,3 ms por quadro com cópias, 25,9 ms com a
+  memória unificada (3 partidas cada). É a melhor prova que temos de que a cópia de memória é o maior
+  custo do motor, e de que a fase 3 se paga.
+- **Por que não serve como está:** depende de mexer no driver (Linux). No Windows nem a NVIDIA (sem
+  `VK_EXT_map_memory_placed` no `vulkaninfo` deste PC) nem a AMD deixam pôr a memória da placa num
+  endereço escolhido; o próprio projeto diz que NVIDIA e Intel não funcionam.
+- **O que se aproveita:**
+  - a ideia, feita do nosso lado: o XMem entrega VRAM visível pela CPU ao jogo (seção 4.1, variante
+    com ReBAR);
+  - o desenho do `crates/victory-gpu/src/um.rs` deles: o que vai para a VRAM e o que fica na RAM,
+    memória "escondida" e "revelada" quando a CPU precisa ler, páginas sujas, espelhos só onde
+    preciso;
+  - a tentativa deles de implementar os métodos de criação de pipeline 0x1c8 e 0x218
+    (`VICTORY_NATIVE_GRAPHICS`, `VICTORY_NATIVE_COMPUTE`), que hoje faltam e explicam partes de placas
+    e letreiros; eles dizem que ainda não está pronta (rostos quebram).
+- Eles também relatam que o jogo pode crashar nos primeiros minutos, no código dele. Pode ser o mesmo
+  crash de `+0x1dac734` visto em placas AMD (não confirmado).
+
+Qualquer coisa portada de lá leva o crédito ao lobomfz (VIctory-xmem) e ao Valhalla.
+
 ## 8. Referências públicas
 
 Só leitura; baixar qualquer uma pede autorização, e código de terceiros não é compilado nem rodado
@@ -154,6 +193,7 @@ sem ela.
 
 - Especificação Vulkan e as páginas de cada extensão (Khronos).
 - vkd3d-proton (D3D12 sobre Vulkan, LGPL-2.1): o problema mais parecido com o nosso já resolvido.
+- Valhalla-xmem / VIctory-xmem (GPL-3.0-or-later): memória unificada no Linux (seção 7.1).
 - dxil-spirv (MIT): converte DXIL em SPIR-V. Atalho possível para a fase 2 (converter a saída
   atual em vez de esperar o emissor novo), se o usuário aprovar usar código de terceiros.
 - Mesa RADV/ACO (MIT): conhecem em detalhe a GPU RDNA2 do console (comandos e instruções).
