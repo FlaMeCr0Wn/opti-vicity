@@ -20,8 +20,13 @@
 //! length and the blob; beside it an index (name, offset, length) and the
 //! fingerprint the blobs were made under ([`ID`]: translations and driver),
 //! so that a driver update drops the pack instead of having every blob
-//! refused. Pipelines with static samplers are not kept (they skip the
-//! library for the same reason: `library::with_static_samplers`).
+//! refused. Pipelines with static samplers are kept under the name that
+//! holds their samplers' places (`places`), and only once the parent found
+//! a `warm` process's places to be the runs' own (`places::check_prepared`);
+//! else they are not kept, as they skip the library
+//! (`library::with_static_samplers`). A `warm` process makes a pipeline the
+//! pack has already from its blob ([`make`]), so that Prepare going over
+//! every pipeline again compiles only those it lacks.
 //!
 //! A run maps the pack (only the blobs it makes pipelines from are read)
 //! and lets each blob's pages go from its memory once the pipeline is made:
@@ -49,10 +54,15 @@ const BLOB_MAX: usize = 64 << 20;
 
 /// The part this process appends to (`victory warm --these`).
 static WRITER: Mutex<Option<std::fs::File>> = Mutex::new(None);
+/// The folder of the pack a `warm` process appends to ([`record_to`]): it
+/// also makes pipelines from the pack there ([`make`]), which a run's
+/// library folder names otherwise.
+static RECORD_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// This process keeps the blob of every pipeline it makes in a part of its
 /// own under `dir` (a `warm` child).
 pub fn record_to(dir: &Path) {
+    let _ = RECORD_DIR.set(dir.to_owned());
     let parts = dir.join(PARTS);
     if std::fs::create_dir_all(&parts).is_err() {
         return;
@@ -211,7 +221,7 @@ fn pack() -> Option<&'static Pack> {
     static PACK_ONCE: OnceLock<Option<Pack>> = OnceLock::new();
     PACK_ONCE
         .get_or_init(|| {
-            let dir = super::library::folder()?;
+            let dir = super::library::folder().or_else(|| RECORD_DIR.get().cloned())?;
             let id = std::fs::read_to_string(dir.join(ID)).ok()?;
             let now = super::known::fingerprint();
             if id.trim() != now {

@@ -228,12 +228,32 @@ pub fn use_translations(dir: PathBuf) {
     crate::shader_cache::use_shader_cache(dir);
 }
 
+/// Whether a `warm` process's static sampler places are the runs' own
+/// (`places::check_prepared`): run once by `victory warm` in a process of
+/// its own before the others, which are told the answer ([`make`]).
+pub fn check_places(dir: &Path) -> Result<(usize, usize, String), String> {
+    super::places::check_prepared(dir)
+}
+
+/// What [`make`] tells of one pipeline.
+#[derive(Clone, Copy, Debug)]
+pub struct Made {
+    pub ms: f64,
+    /// Whether there is a host pipeline.
+    pub there: bool,
+    /// One of its static samplers was not in the list when this process
+    /// began: it was not kept, and is made again once the list has it.
+    pub unlisted: bool,
+}
+
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the pack under `dir` keeps their blobs (`pack`; this
-/// process's part), the driver's cache on disk as much as it keeps. `each` is told
-/// the number before, and what came of it after: milliseconds and whether
-/// there is one.
-pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
+/// process's part), the driver's cache on disk as much as it keeps. Those
+/// with static samplers are kept too when `places_checked`
+/// ([`check_places`]). `each` is told the number before, and what came of
+/// it after.
+pub fn make(dir: &Path, which: &[usize], places_checked: bool, mut each: impl FnMut(usize, Option<Made>)) {
+    super::places::prepare_in(dir, places_checked);
     super::pack::record_to(dir);
     let mut places = HashMap::new();
     walk_shaders(dir, |stage, hash, at, len| {
@@ -258,10 +278,18 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         let Some(entry) = entries.get(n) else { continue };
         each(*n, None);
         let began = std::time::Instant::now();
-        let made = parse(entry, &mut read)
+        let unlisted = super::places::unlisted();
+        let there = parse(entry, &mut read)
             .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
             .is_some();
-        each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
+        each(
+            *n,
+            Some(Made {
+                ms: began.elapsed().as_secs_f64() * 1e3,
+                there,
+                unlisted: super::places::unlisted() != unlisted,
+            }),
+        );
     }
 }
 

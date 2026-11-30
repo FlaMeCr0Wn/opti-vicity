@@ -462,6 +462,7 @@ impl Places {
         match self.list.key(samplers.iter().map(Sampler::of)) {
             Ok(key) => Some(key),
             Err(missing) => {
+                UNLISTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.learn(&missing);
                 None
             }
@@ -1102,7 +1103,8 @@ pub(crate) fn start(device: &ID3D12Device) {
             );
             return None;
         }
-        Places::start(device, &super::library::folder()?)
+        let dir = super::library::folder().or_else(|| PREPARE.get().map(|p| p.0.clone()))?;
+        Places::start(device, &dir)
     });
 }
 
@@ -1110,6 +1112,67 @@ pub(crate) fn start(device: &ID3D12Device) {
 /// then has nothing to do.
 pub(crate) fn held() -> bool {
     PLACES.get().is_some_and(Option::is_some)
+}
+
+/// In a `victory warm` process (the launcher's Prepare): the folder of the
+/// list, and whether the parent found these places to be the runs' own
+/// ([`check_prepared`]). Set before the host device is made.
+///
+/// Why: Prepare puts every pipeline it makes into the pack (`pack`), and a
+/// run makes a pipeline from its blob instead of compiling it. Pipelines
+/// with static samplers were left out (a blob holds the places it was
+/// compiled with): some 23,700 of the 83,700 the title creates, compiled in
+/// the game on a first visit. A `warm` process makes the list's samplers in
+/// the list's order when its device is made, as a run does, so its places
+/// are a run's; a pipeline all of whose samplers are listed goes into the
+/// pack under the name a run looks it up by ([`Use::name`]).
+static PREPARE: OnceLock<(PathBuf, bool)> = OnceLock::new();
+
+/// Pipelines with a static sampler the list did not have at the start
+/// ([`Places::key`]), since the start: a `warm` process tells its parent,
+/// which makes them again once the list has grown.
+static UNLISTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`PREPARE`]: this is a `warm` process, the list is in `dir`, and
+/// `checked` says whether its pipelines with static samplers go into the
+/// pack (else they are made by the driver and not kept, as before).
+pub fn prepare_in(dir: &Path, checked: bool) {
+    let _ = PREPARE.set((dir.to_owned(), checked));
+}
+
+/// [`UNLISTED`].
+pub fn unlisted() -> u64 {
+    UNLISTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a `warm` process's places are the runs' own: the runs' pipeline
+/// library in `dir` is read and [`Places::check`] run on this process's
+/// device against the small pipelines the runs stored there. Ok: places
+/// checked the same, places no run stored a pipeline for yet, and the
+/// list's own name (what a pipeline's name in the pack rests on). Err: why
+/// not (no list, no library, a place that differs, or none to compare).
+///
+/// A run checks its places against those of earlier runs; this ties
+/// Prepare's to the same pipelines, so that what made the runs' places
+/// differ from a `warm` process's (something that makes static samplers on
+/// the device before the list, in one and not the other) keeps the pack
+/// from holding pipelines with the wrong places.
+pub fn check_prepared(dir: &Path) -> Result<(usize, usize, String), String> {
+    prepare_in(dir, false);
+    let host = crate::host::host().ok_or("no host device")?;
+    let places = PLACES
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or("no places held (no list, or VICTORY_LIBRARY_STATIC_SAMPLERS set)")?;
+    let library = super::library::open_runs_library(dir).ok_or("no pipeline library of the runs")?;
+    let checked = places.check(&host.device, &library).map_err(|e| e.to_string())?;
+    if let Some(first) = checked.differ.first() {
+        return Err(format!("{} places differ from the runs' (first {first})", checked.differ.len()));
+    }
+    if checked.same == 0 {
+        return Err(format!("no place to compare with the runs' ({} new)", checked.new));
+    }
+    Ok((checked.same, checked.new, places.list.id.clone()))
 }
 
 /// How a host pipeline with static samplers uses the pipeline library.
@@ -1160,6 +1223,11 @@ pub(super) fn library_use(device: &ID3D12Device, samplers: &[D3D12_STATIC_SAMPLE
     let Some(key) = places.key(samplers) else {
         return Use::Skip;
     };
+    // A `warm` process: its library is an empty one of its own, so there
+    // is nothing to check against; the parent checked ([`check_prepared`]).
+    if let Some(&(_, checked)) = PREPARE.get() {
+        return if checked { Use::Placed(key) } else { Use::Skip };
+    }
     match super::library::host_library() {
         Some(library) if places.same(device, library) => Use::Placed(key),
         _ => Use::Skip,

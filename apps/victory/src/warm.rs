@@ -40,14 +40,29 @@ pub fn run(
     used: bool,
     count: bool,
     these: Option<String>,
+    check_places: bool,
 ) -> Result<()> {
     let dir = folder()?;
+    if check_places {
+        return places_check(&dir);
+    }
     if let Some(these) = these {
         return make(&dir, &these);
     }
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     let fingerprint = known::fingerprint();
+    // Whether pipelines with static samplers go into the pack too; asked
+    // of a process of its own, whose device is made as a `--these` one's.
+    let list = places();
+    let placed = list.is_some();
+    // What a pipeline was made under: with places, every pipeline is made
+    // once more (those the pack has come from it, the others are compiled),
+    // and again for a list begun anew (its names are others).
+    let tag = match &list {
+        Some(list) => format!("{fingerprint}-placed-{list}"),
+        None => fingerprint.clone(),
+    };
     // Parts a stopped Prepare left: into the pack before anything else.
     if !count {
         merge(&dir, &fingerprint);
@@ -59,7 +74,7 @@ pub fn run(
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
         if let Some((of, key)) = line.split_once(' ')
-            && of == fingerprint
+            && of == tag
         {
             done.insert(key);
         }
@@ -85,7 +100,7 @@ pub fn run(
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
-        "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
+        "{} pipelines known, {} made before ({tag}), {} bad; {} to make, {jobs} processes",
         keys.len(),
         done.len(),
         bad.len(),
@@ -94,53 +109,78 @@ pub fn run(
     if *PROGRESS {
         println!("progress 0 of {}", all.len());
     }
-    let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
-    let next = AtomicUsize::new(0);
+    let total = AtomicUsize::new(all.len());
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
-    std::thread::scope(|s| {
-        for _ in 0..jobs.min(chunks.len()) {
-            s.spawn(|| {
-                while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut rest = chunk;
-                    while !rest.is_empty() {
-                        let (made, ended) = child(rest, |n, ms, there| {
-                            if ms >= SLOW_MS {
-                                let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
+    // Pipelines with a static sampler the list did not have when their
+    // process began: not kept, and made again once the list has it.
+    let unlisted = Mutex::new(Vec::<usize>::new());
+    let pass = |these: &[usize], last: bool| {
+        let chunks: Vec<&[usize]> = these.chunks(AT_ONCE).collect();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..jobs.min(chunks.len()) {
+                s.spawn(|| {
+                    while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut rest = chunk;
+                        while !rest.is_empty() {
+                            let (made, ended) = child(rest, placed, |n, m| {
+                                if m.ms >= SLOW_MS {
+                                    let _ = writeln!(lock(&slow_out), "\n{} {:.0}", keys[n], m.ms);
+                                }
+                                let mut state = lock(&state);
+                                state.0.push(m.ms);
+                                state.1 += usize::from(!m.there);
+                                let count = state.0.len();
+                                let total = total.load(Ordering::Relaxed);
+                                if count.is_multiple_of(1000) {
+                                    println!("{count} of {total}, {:.0} s", began.elapsed().as_secs_f64());
+                                }
+                                // For a front end's progress bar (`VICTORY_PROGRESS=1`).
+                                if count.is_multiple_of(10) && *PROGRESS {
+                                    println!("progress {count} of {total}");
+                                }
+                                drop(state);
+                                if placed && m.unlisted && !last {
+                                    lock(&unlisted).push(n);
+                                } else {
+                                    let _ = writeln!(lock(&done_out), "{tag} {}", keys[n]);
+                                }
+                            });
+                            rest = &rest[made.min(rest.len())..];
+                            match (ended, rest.split_first()) {
+                                (Some(why), Some((&n, after))) => {
+                                    // The one it was at.
+                                    println!("pipeline {n} {}: {why}", keys[n]);
+                                    let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+                                    lock(&state).2 += 1;
+                                    rest = after;
+                                }
+                                _ => break,
                             }
-                            let mut state = lock(&state);
-                            state.0.push(ms);
-                            state.1 += usize::from(!there);
-                            let count = state.0.len();
-                            if count.is_multiple_of(1000) {
-                                println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
-                            }
-                            // For a front end's progress bar (`VICTORY_PROGRESS=1`).
-                            if count.is_multiple_of(10) && *PROGRESS {
-                                println!("progress {count} of {}", all.len());
-                            }
-                            drop(state);
-                            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
-                        });
-                        rest = &rest[made.min(rest.len())..];
-                        match (ended, rest.split_first()) {
-                            (Some(why), Some((&n, after))) => {
-                                // The one it was at.
-                                println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
-                                lock(&state).2 += 1;
-                                rest = after;
-                            }
-                            _ => break,
                         }
                     }
-                }
-            });
-        }
-    });
+                });
+            }
+        });
+    };
+    pass(&all, false);
+    let mut again_now = std::mem::take(&mut *lock(&unlisted));
+    if !again_now.is_empty() {
+        // The processes wrote their samplers to the list: made once more,
+        // by processes that make them at their places from the start.
+        again_now.sort_unstable();
+        again_now.dedup();
+        println!(
+            "{} pipelines had a static sampler the list did not have yet: made again with the list grown",
+            again_now.len()
+        );
+        total.fetch_add(again_now.len(), Ordering::Relaxed);
+        pass(&again_now, true);
+    }
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
@@ -158,6 +198,51 @@ pub fn run(
     Ok(())
 }
 
+/// Whether the `--these` processes keep pipelines with static samplers in
+/// the pack: a process of their kind checks its places against the runs'
+/// (`known::check_places`). The list's name if so.
+fn places() -> Option<String> {
+    let out = std::env::current_exe().and_then(|exe| {
+        use std::os::windows::process::CommandExt;
+        const IDLE_PRIORITY_CLASS: u32 = 0x40;
+        Command::new(exe)
+            .args(["warm", "--check-places"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(IDLE_PRIORITY_CLASS)
+            .output()
+    });
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("places "))
+        .unwrap_or("places not checked: the process said nothing");
+    println!("static sampler {line}");
+    places_list(line)
+}
+
+/// The list's name in a line of [`places_check`] that says the places are
+/// the runs'.
+fn places_list(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("places same ")?;
+    let list = rest.split_once(" list ")?.1.split(':').next()?.trim();
+    (!list.is_empty() && list.bytes().all(|b| b.is_ascii_hexdigit())).then(|| list.to_owned())
+}
+
+/// What the `--check-places` process does: one line for [`places`].
+fn places_check(dir: &Path) -> Result<()> {
+    let cfg = victory_core::Config::load()?;
+    victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
+    match known::check_places(dir) {
+        Ok((same, new, list)) => {
+            println!("places same {same} new {new} list {list}: pipelines with static samplers go into the pack")
+        }
+        Err(why) => println!("places not used ({why}): pipelines with static samplers are made, not kept"),
+    }
+    let _ = std::io::stdout().flush();
+    std::process::exit(0)
+}
+
 /// Joins the parts the processes kept into the pack of prepared pipelines,
 /// and says how large it is ("pack <pipelines> <bytes>", for a front end).
 fn merge(dir: &Path, fingerprint: &str) {
@@ -171,14 +256,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+/// Has a process make `these` (keeping those with static samplers when
+/// `placed`: [`places`]); how many it made, and how it ended if not well.
+fn child(these: &[usize], placed: bool, mut each: impl FnMut(usize, known::Made)) -> (usize, Option<String>) {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
         Command::new(exe)
             .args(["warm", "--these", &list.join(",")])
+            .env("VICTORY_PLACES_CHECKED", if placed { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -210,7 +297,8 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
             {
                 made += 1;
-                each(n, ms, there == "1");
+                let unlisted = words.next() == Some("1");
+                each(n, known::Made { ms, there: there == "1", unlisted });
             }
         }
         over.store(true, Ordering::Relaxed);
@@ -233,11 +321,13 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
+    // The parent checked this kind of process's static sampler places (`places`).
+    let placed = std::env::var_os("VICTORY_PLACES_CHECKED").is_some_and(|v| v == "1");
     let mut out = std::io::stdout();
-    known::make(dir, &these, |n, came| {
+    known::make(dir, &these, placed, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
-            Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
+            Some(m) => writeln!(out, "made {n} {:.2} {} {}", m.ms, u8::from(m.there), u8::from(m.unlisted)),
         };
         if told.and_then(|()| out.flush()).is_err() {
             // Whoever asked is gone.
@@ -247,4 +337,20 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::places_list;
+
+    #[test]
+    fn the_list_name_comes_only_from_a_line_that_says_same() {
+        assert_eq!(
+            places_list("places same 27 new 2 list 8cb5a28b9d3481ce: pipelines with static samplers go into the pack").as_deref(),
+            Some("8cb5a28b9d3481ce")
+        );
+        assert_eq!(places_list("places not used (3 places differ from the runs' (first 0)): pipelines with static samplers are made, not kept"), None);
+        assert_eq!(places_list("places not checked: the process said nothing"), None);
+        assert_eq!(places_list("places same 1 new 0 list x1: no"), None);
+    }
 }

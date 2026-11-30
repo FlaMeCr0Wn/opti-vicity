@@ -131,6 +131,10 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// (A process it starts first) whether its static sampler places are
+        /// the runs' own.
+        #[arg(long, hide = true)]
+        check_places: bool,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -220,7 +224,9 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, count, these } => warm::run(jobs, limit, again, used, count, these),
+        Command::Warm { jobs, limit, again, used, count, these, check_places } => {
+            warm::run(jobs, limit, again, used, count, these, check_places)
+        },
         Command::Run {
             exe,
             unimplemented,

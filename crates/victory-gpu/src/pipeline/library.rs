@@ -551,6 +551,19 @@ fn library() -> Option<&'static Library> {
         .as_ref()
 }
 
+/// The runs' library in `dir`, read only, for a process that keeps no
+/// library of its own (a `victory warm` process checking its static sampler
+/// places: `places::check_prepared`). Never saved; `None` without a file.
+pub(super) fn open_runs_library(dir: &std::path::Path) -> Option<Library> {
+    let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
+    let path = dir.join(LIBRARY_FILE);
+    let blob = match Mapped::open(&path) {
+        Some(file) => Blob::Mapped(file),
+        None => Blob::Held(std::fs::read(&path).ok().filter(|b| !b.is_empty())?),
+    };
+    open(&device, blob)
+}
+
 /// The library in `blob`, or an empty one if the host rejects the blob (an
 /// adapter or driver change, damage).
 fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
