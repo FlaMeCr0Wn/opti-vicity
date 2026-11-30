@@ -209,6 +209,9 @@ pub(crate) extern "system" fn wait(
         // Every frame's length, and what the long ones were made of
         // (`VICTORY_FRAME_LOG=1`; nothing when off).
         crate::framelog::frame();
+        // The hang watch starts with the first frame (diagnostics builds).
+        #[cfg(feature = "diagnostics")]
+        crate::hangwatch::start();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.
             unsafe { token.write(frame) };

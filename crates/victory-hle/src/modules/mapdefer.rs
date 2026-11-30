@@ -179,11 +179,6 @@ pub(crate) fn on() -> bool {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_on(on: bool) {
-    TEST_ON.with(|t| t.set(on));
-}
-
 impl Deferrer {
     pub(crate) fn new(apply: fn(&Op), limit: usize) -> Deferrer {
         Deferrer {

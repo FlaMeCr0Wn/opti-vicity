@@ -2165,7 +2165,7 @@ mod tests {
             order.push((job.lane, job.seq));
             l.finish(&job, Ok(()));
         }
-        let mut seqs: Vec<u64> = order.iter().map(|o| o.1).collect();
+        let seqs: Vec<u64> = order.iter().map(|o| o.1).collect();
         let sorted = { let mut s = seqs.clone(); s.sort_unstable(); s };
         assert_eq!(seqs, sorted, "{order:?}");
         assert_eq!(order.iter().map(|o| o.0).collect::<Vec<_>>(), [1, 1, 1, 0, 0, 0, 1, 1, 1]);

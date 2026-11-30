@@ -927,10 +927,12 @@ pub(crate) fn count(what: usize, n: u64) {
 static SAFETY: AtomicU64 = AtomicU64::new(16 << 20);
 /// Bytes of spared pages whose stale-check is due, in turn (so that every
 /// spared page is looked at now and then, not only the first ones).
+#[cfg(feature = "diagnostics")]
 static SAFETY_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// `=1`: whether a spared page of `bytes` is compared now (the diag safety
 /// compare, at most 16 MB a second).
+#[cfg(feature = "diagnostics")]
 pub(crate) fn safety_due(bytes: u64) -> bool {
     // One page in 8 offered, in turn, while the budget lasts.
     if SAFETY_TURN.fetch_add(1, Relaxed) % 8 != 0 {
@@ -946,6 +948,7 @@ pub(crate) fn safety_due(bytes: u64) -> bool {
 /// `=1`: the safety compare found `page` of copy `copy` (`[start, start +
 /// len)`) differing from the copy although the filter spared it: the page is
 /// taken by the caller; all of the copy's pages are watched from now on.
+#[cfg(feature = "diagnostics")]
 pub(crate) fn stale(copy: u64, kind: &'static str, start: u64, len: u64, page: usize, bytes: u64) {
     F[F_STALE_PAGES].fetch_add(1, Relaxed);
     F[F_STALE_BYTES].fetch_add(bytes, Relaxed);

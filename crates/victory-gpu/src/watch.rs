@@ -3211,6 +3211,7 @@ pub(crate) mod fine {
     }
 
     /// The line every five seconds (with diagnostics, either way).
+    #[cfg(feature = "diagnostics")]
     pub(crate) fn line() {
         static LINE_MS: AtomicU64 = AtomicU64::new(0);
         let now = crate::host::now_ms();

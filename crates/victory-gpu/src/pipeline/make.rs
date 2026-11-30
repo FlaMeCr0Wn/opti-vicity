@@ -52,12 +52,16 @@ pub(crate) struct Pending {
     left_out: Option<&'static str>,
     /// (Fox P) Which of the programs left out by name ([`FAMILIES`]) it is
     /// one of, made or not: for the per-frame counters.
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) family: Option<usize>,
     /// (Fox P, diagnostics) When it was first queued, its draws and
     /// dispatches dropped since the last report, and whether the report
     /// already follows it ([`note_dropped`]).
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     queued_at: OnceLock<Instant>,
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     drops: AtomicU64,
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     followed: AtomicBool,
     /// (fxceless a35c557) The formats its state declares for what a draw draws into
     /// (zeros without a graphics state), and the same shaders and state for other formats

@@ -4523,6 +4523,7 @@ impl Shadow {
                 })
                 .collect()
         };
+        #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
         let mut spared = crate::knownwrites::spared(&pages, from, to);
         // (Its reason is counted there.)
         if !spared.iter().any(|&s| s) {
@@ -4532,6 +4533,7 @@ impl Shadow {
         count(F_REFRESHES, 1);
         let clip = |page: usize| ((page * PAGE).max(from), ((page + 1) * PAGE).min(to));
         // The safety compare (diagnostics): spared pages that differ from the copy are taken.
+        #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
         let mut stale: Vec<(usize, usize)> = Vec::new();
         #[cfg(feature = "diagnostics")]
         {

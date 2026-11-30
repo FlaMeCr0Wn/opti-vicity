@@ -4070,6 +4070,7 @@ fn late_line(frames: f64) {
 pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
+#[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
 #[cfg(feature = "diagnostics")]
 mod panel;
@@ -8588,6 +8589,8 @@ enum Touch {
     /// The copy is given to shaders.
     Write(usize),
     /// Title memory is written.
+    // No step writes title memory any more; the tests keep the case.
+    #[cfg_attr(not(test), allow(dead_code))]
     Title,
     Nothing,
     /// Another part of the submission begins.
@@ -9250,7 +9253,6 @@ impl Batch {
 
     /// (`VICTORY_REFRESH_PAGES`) [`Batch::flush_all`] over the steps' ranges.
     fn flush_all_pages(&mut self) {
-        use std::sync::atomic::Ordering::Relaxed;
         let spans = std::mem::take(&mut self.refreshes);
         let runs = std::mem::take(&mut self.runs);
         let work: Vec<(std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>, (usize, usize))> =
