@@ -107,6 +107,160 @@ pub enum Kind {
     /// least 1/30 s however short the frame: at 60 frames a second the game
     /// ran at twice its speed (run fps-1, menus). For no limit, 1000.
     SimRate,
+    /// +0x3eaf5d0, the rate the scripts are told (`1e6 / frame_us`,
+    /// truncated): `mov eax, [rip+disp32]` (the frame time) becomes `mov
+    /// eax, rate ; ret` (6 bytes). See [`SCRIPTS_SITE`].
+    ScriptsRate,
+}
+
+/// The function that tells the scripts the frame rate (+0x3eaf5d0): its
+/// first instruction, `mov eax, [rip+disp32]` of the frame time
+/// (+0x98f84ac). At 60 the scripts are told 59 ([`scripts_told`]): from 60
+/// on the title halves a per-frame count it hands them (+0x234490: 1.0
+/// below 60, 0.5 from 60), made for twice the frames it draws here, so the
+/// world's scripted motion ran at half speed. After
+/// trustno1-coder/VIctory-NVIDIA PR #65 (59 told, 0.985 of real time
+/// measured at 30 to 36 frames a second) and kylepelham/El1xr's
+/// `sim_target.rs`, as Leonida Continued (ProjectLeonida/mandy) has it.
+pub const SCRIPTS_SITE: Site = Site { at: 0x3eaf5d0, kind: Kind::ScriptsRate, bytes: &[0x8b, 0x05, 0xd6, 0x8e, 0xa4, 0x05] };
+
+/// The rate the scripts are told for the title's `rate`: 59 at 60, nothing
+/// changed at any other rate. `VICTORY_SCRIPTS_59=0` leaves them as they were.
+pub fn scripts_told(rate: u32, switch: Option<&str>) -> Option<u32> {
+    (rate == 60 && switch.map(str::trim) != Some("0")).then_some(59)
+}
+
+/// Environment variable of the longest step the title's game time takes in
+/// one frame, in milliseconds (`100`, `125`, `200` or `250`; unset, `0` or
+/// `67`: the title's own 1/15 s).
+pub const MAX_STEP_ENV: &str = "VICTORY_SIM_MAX_STEP_MS";
+
+/// The title's game timers step `clamp(real time, 1 / rate, 1/15 s)` a
+/// frame (+0x2226040, which the frame's timer at +0x22264d0 runs): a frame
+/// longer than 66.7 ms moves game time 66.7 ms, so below 15 frames a second,
+/// and at every hitch longer than that, the world runs slower than the wall
+/// clock and the sound. The ceiling is the constant at [`MAX_STEP_TITLE`],
+/// loaded in these two places (`vmovss xmm, [rip+disp32]`, the displacement
+/// its last four bytes). After kylepelham/El1xr 9372c47f (game time against
+/// the wall clock 0.92 and 0.89 with the title's ceiling, 0.97 and 0.98 with
+/// 100 ms), as Leonida Continued (ProjectLeonida/mandy) has it.
+const MAX_STEP_LOADS: [(usize, [u8; 4]); 2] = [(0x2226045, [0xc5, 0xfa, 0x10, 0x1d]), (0x2226833, [0xc5, 0xfa, 0x10, 0x05])];
+
+/// The title's ceiling of a frame's game step: its value and the `.rdata`
+/// constant that holds it.
+const MAX_STEP_TITLE: (f32, usize) = (1.0 / 15.0, 0x6159ec0);
+
+/// The ceilings that can be asked for: milliseconds, the value, and a
+/// constant of the image's `.rdata` that already holds it (nothing is added
+/// to the image).
+const MAX_STEPS: [(u32, f32, usize); 4] = [(100, 0.1, 0x6159dfc), (125, 0.125, 0x615a6b8), (200, 0.2, 0x6159f8c), (250, 0.25, 0x6159ca4)];
+
+/// The ceiling [`MAX_STEP_ENV`] asks for: `Some(None)` for the title's own,
+/// `None` if not one of them.
+pub fn parse_max_step(text: &str) -> Option<Option<(u32, f32, usize)>> {
+    match text.trim() {
+        "" | "0" | "67" => Some(None),
+        v => {
+            let ms = v.parse::<u32>().ok()?;
+            MAX_STEPS.iter().copied().find(|s| s.0 == ms).map(Some)
+        }
+    }
+}
+
+/// One place to check and maybe change: its offset, what must be there,
+/// and what goes there (the same bytes for a place only checked).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Write {
+    pub at: usize,
+    pub expect: Vec<u8>,
+    pub new: Vec<u8>,
+}
+
+/// What makes the game step stop at `value` seconds, the constant at
+/// `constant`: the title's ceiling and the new one checked to hold their
+/// values, then the two loads pointed at the new one.
+pub fn max_step_writes(value: f32, constant: usize) -> Vec<Write> {
+    let load = |at: usize, op: [u8; 4], target: usize| {
+        let disp = (target as i64 - (at as i64 + 8)) as i32;
+        [&op[..], &disp.to_le_bytes()].concat()
+    };
+    let title = MAX_STEP_TITLE.0.to_le_bytes().to_vec();
+    let asked = value.to_le_bytes().to_vec();
+    let mut writes = vec![
+        Write { at: MAX_STEP_TITLE.1, expect: title.clone(), new: title },
+        Write { at: constant, expect: asked.clone(), new: asked },
+    ];
+    for (at, op) in MAX_STEP_LOADS {
+        writes.push(Write { at, expect: load(at, op, MAX_STEP_TITLE.1), new: load(at, op, constant) });
+    }
+    writes
+}
+
+/// Applies `writes` to the image of `size` bytes at `base`, all or none:
+/// nothing is written unless every place holds what is expected. How many
+/// places were changed.
+///
+/// # Safety
+/// The image stays mapped and no thread runs its code yet.
+#[cfg(windows)]
+pub unsafe fn apply_all(base: usize, size: usize, writes: &[Write]) -> usize {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let there = |w: &Write| {
+        w.new.len() == w.expect.len()
+            && w.at.checked_add(w.expect.len()).is_some_and(|end| end <= size)
+            // SAFETY: inside the mapped image (checked first); only read.
+            && unsafe { std::slice::from_raw_parts((base + w.at) as *const u8, w.expect.len()) } == w.expect
+    };
+    if !writes.iter().all(there) {
+        return 0;
+    }
+    let mut changed = 0;
+    for w in writes.iter().filter(|w| w.new != w.expect) {
+        let at = base + w.at;
+        let mut old = 0;
+        // SAFETY: bytes of the image checked above, made writable for this
+        // and put back; nothing runs them yet.
+        unsafe {
+            if VirtualProtect(at as *const _, w.new.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+                continue;
+            }
+            std::ptr::copy_nonoverlapping(w.new.as_ptr(), at as *mut u8, w.new.len());
+            VirtualProtect(at as *const _, w.new.len(), old, &mut old);
+            FlushInstructionCache(GetCurrentProcess(), at as *const _, w.new.len());
+        }
+        changed += 1;
+    }
+    changed
+}
+
+/// [`MAX_STEP_ENV`] for the title's image of `size` bytes at `base`: the
+/// places changed (0 if unset, the title's own, or another build).
+///
+/// # Safety
+/// As [`apply_all`].
+#[cfg(windows)]
+pub unsafe fn max_step(base: usize, size: usize) -> usize {
+    let Ok(text) = std::env::var(MAX_STEP_ENV) else {
+        return 0;
+    };
+    let (ms, value, constant) = match parse_max_step(&text) {
+        Some(Some(asked)) => asked,
+        Some(None) => return 0,
+        None => {
+            tracing::warn!(text, "{MAX_STEP_ENV} wants 100, 125, 200 or 250 (ms), or 0 for the title's 67");
+            return 0;
+        }
+    };
+    // SAFETY: forwarded from this function's contract.
+    let changed = unsafe { apply_all(base, size, &max_step_writes(value, constant)) };
+    if changed == 0 {
+        tracing::warn!("{MAX_STEP_ENV}: not patched, the title's bytes are not the ones expected (another build?)");
+    } else {
+        tracing::info!(ms, changed, "the longest step the title's game time takes a frame ({MAX_STEP_ENV})");
+    }
+    changed
 }
 
 /// The three reads (game_scarlett_master.exe 1.0.2.1, image offsets).
@@ -162,6 +316,11 @@ pub fn replacement(kind: Kind, rate: u32) -> Vec<u8> {
         Kind::SimRate => {
             let r = (if rate == 0 { 1000 } else { rate }).to_le_bytes();
             vec![0xb8, r[0], r[1], r[2], r[3], 0xeb, 0x0d]
+        }
+        // mov eax, rate ; ret
+        Kind::ScriptsRate => {
+            let r = rate.to_le_bytes();
+            vec![0xb8, r[0], r[1], r[2], r[3], 0xc3]
         }
     }
 }
@@ -290,6 +449,62 @@ mod tests {
         assert_eq!(code.len() + usize::from(code[6]), 20, "the jump lands on the vcvtsi2ss");
         assert_eq!(replacement(Kind::Load, 60), [0xb8, 60, 0, 0, 0, 0x90]);
         assert_eq!(replacement(Kind::SimRate, 0)[1..5], 1000u32.to_le_bytes());
+    }
+
+    /// The scripts' function answers 59 at once over its load of the frame
+    /// time, whose displacement counts from the next instruction.
+    #[test]
+    fn the_scripts_are_told_fifty_nine_at_sixty() {
+        let b = SCRIPTS_SITE.bytes;
+        assert_eq!((b[0], b[1]), (0x8b, 0x05), "mov eax, [rip + disp32]");
+        let disp = i32::from_le_bytes(b[2..6].try_into().unwrap());
+        assert_eq!(SCRIPTS_SITE.at as i64 + 6 + i64::from(disp), FRAME_US as i64);
+        assert_eq!(replacement(Kind::ScriptsRate, 59), [0xb8, 59, 0, 0, 0, 0xc3]);
+        // One million over 60's frame time, truncated: 60, so 59 is told.
+        assert_eq!((1_000_000f32 / title_frame_us(60) as f32) as i32, 60);
+        assert_eq!(scripts_told(60, None), Some(59));
+        assert_eq!(scripts_told(60, Some("0")), None);
+        assert_eq!(scripts_told(30, None), None);
+        assert_eq!(scripts_told(120, None), None);
+    }
+
+    /// The game step's loads are pointed from the title's 1/15 s at the
+    /// constant asked for (Leonida Continued's test, same bytes).
+    #[test]
+    fn the_game_step_loads_point_at_the_ceiling_asked_for() {
+        assert_eq!(parse_max_step(""), Some(None));
+        assert_eq!(parse_max_step("67"), Some(None));
+        assert_eq!(parse_max_step(" 100 "), Some(Some((100, 0.1, 0x6159dfc))));
+        assert_eq!(parse_max_step("150"), None);
+        let p = max_step_writes(0.1, 0x6159dfc);
+        assert_eq!(p.len(), 4);
+        assert_eq!((p[0].at, p[0].expect.as_slice()), (0x6159ec0, (1.0f32 / 15.0).to_le_bytes().as_slice()));
+        assert_eq!(p[0].new, p[0].expect);
+        assert_eq!((p[1].at, p[1].expect.as_slice()), (0x6159dfc, 0.1f32.to_le_bytes().as_slice()));
+        assert_eq!(p[1].new, p[1].expect);
+        assert_eq!(p[2].expect, [0xc5, 0xfa, 0x10, 0x1d, 0x73, 0x3e, 0xf3, 0x03]);
+        assert_eq!(p[2].new, [0xc5, 0xfa, 0x10, 0x1d, 0xaf, 0x3d, 0xf3, 0x03]);
+        assert_eq!(p[3].expect, [0xc5, 0xfa, 0x10, 0x05, 0x85, 0x36, 0xf3, 0x03]);
+        assert_eq!(p[3].new, [0xc5, 0xfa, 0x10, 0x05, 0xc1, 0x35, 0xf3, 0x03]);
+    }
+
+    /// All or none: one place that differs leaves every place as it was.
+    #[cfg(windows)]
+    #[test]
+    fn step_writes_are_all_or_none() {
+        let mut image = vec![0u8; 0x100];
+        let w = |at: usize, expect: &[u8], new: &[u8]| Write { at, expect: expect.to_vec(), new: new.to_vec() };
+        image[0x10..0x12].copy_from_slice(&[1, 2]);
+        image[0x20..0x22].copy_from_slice(&[3, 4]);
+        let base = image.as_mut_ptr() as usize;
+        // SAFETY: our own buffer, nothing runs it.
+        unsafe {
+            assert_eq!(apply_all(base, 0x100, &[w(0x10, &[1, 2], &[9, 9]), w(0x20, &[3, 5], &[3, 5])]), 0);
+            assert_eq!(apply_all(base, 0x100, &[w(0x10, &[1, 2], &[9, 9]), w(0xff, &[0, 0], &[0, 0])]), 0);
+            assert_eq!(image[0x10..0x12], [1, 2]);
+            assert_eq!(apply_all(base, 0x100, &[w(0x10, &[1, 2], &[9, 9]), w(0x20, &[3, 4], &[3, 4])]), 1);
+        }
+        assert_eq!(image[0x10..0x12], [9, 9]);
     }
 
     #[cfg(windows)]

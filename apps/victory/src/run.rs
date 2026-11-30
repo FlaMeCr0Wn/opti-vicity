@@ -278,8 +278,27 @@ pub fn run(
                     SITES.len(),
                     title_interval_us(rate, false)
                 );
+                // At 60 the scripts are told 59 (`VICTORY_SCRIPTS_59=0` leaves them).
+                let switch = std::env::var("VICTORY_SCRIPTS_59").ok();
+                if patched > 0 && let Some(told) = victory_loader::frame_rate::scripts_told(rate, switch.as_deref()) {
+                    // SAFETY: as above.
+                    let done = unsafe { apply(image.base(), size, told, &[victory_loader::frame_rate::SCRIPTS_SITE]) };
+                    if done[0] == Patched::Done {
+                        println!("frame rate: the scripts are told {told}");
+                    }
+                }
             }
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
+        }
+    }
+    // `VICTORY_SIM_MAX_STEP_MS`: the longest game step a frame (unset: the title's 1/15 s).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        let changed = unsafe { victory_loader::frame_rate::max_step(image.base(), size) };
+        if changed > 0 {
+            println!("game step: at most {} ms a frame", std::env::var("VICTORY_SIM_MAX_STEP_MS").unwrap_or_default().trim());
         }
     }
     if !execute {
