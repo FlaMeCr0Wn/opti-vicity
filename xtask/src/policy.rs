@@ -16,7 +16,12 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    // Text: the launcher's page and our own brand drawings (docs/brand).
+    "html", "svg",
 ];
+/// Binary files of our own, by exact path: the launcher's icon (drawn from
+/// docs/brand/opti-vicity-icon.svg). Only the size limit applies to them.
+const OWN_BINARIES: &[&str] = &["apps/opti-vicity/assets/icon.ico"];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
@@ -146,6 +151,12 @@ fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
 /// All problems with one file. Pure, for testing.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
+    if OWN_BINARIES.contains(&path) {
+        if content.len() > MAX_FILE_SIZE {
+            problems.push(format!("{} bytes exceeds the {MAX_FILE_SIZE}-byte limit", content.len()));
+        }
+        return problems;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     let allowed = ALLOWED_NAMES.contains(&name)
