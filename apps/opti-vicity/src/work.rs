@@ -511,7 +511,7 @@ fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
             h.lines()
                 .filter_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned()))
                 .filter_map(|v| v.parse::<u64>().ok())
-                .last()
+                .next_back()
         })
         .unwrap_or(0);
     if !zip.is_file() {

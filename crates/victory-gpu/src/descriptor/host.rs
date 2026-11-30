@@ -2966,7 +2966,7 @@ impl HostHeap {
         self.make_listed_in(recording, words, index, Some(batch))
     }
 
-    fn make_listed_in(&self, recording: u64, words: [u32; 3], index: u32, mut batch: Option<&mut CopyBatch>) -> Option<Listed> {
+    fn make_listed_in(&self, recording: u64, words: [u32; 3], index: u32, batch: Option<&mut CopyBatch>) -> Option<Listed> {
         if self.sampler {
             return None;
         }
@@ -3002,7 +3002,7 @@ impl HostHeap {
             let at = views.made.get(&words)?.at;
             let (slot0, slot1) = (views.slot(at), views.slot(at + 1));
             let made = views.made.get_mut(&words)?;
-            match batch.as_deref_mut() {
+            match batch {
                 None => {
                     self.copy_from(index, slot0);
                     if made.twin && twins {

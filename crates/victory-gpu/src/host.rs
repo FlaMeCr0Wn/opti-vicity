@@ -8953,7 +8953,7 @@ impl Batch {
             }
         }
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if N.fetch_add(1, Relaxed) % 2048 == 0 {
+        if N.fetch_add(1, Relaxed).is_multiple_of(2048) {
             tracing::info!(
                 "narrow writes (VICTORY_NARROW_WRITES), since the start: {} writes, {} refreshes left pending, {} copies kept ahead, {} compared; MUST BE 0: bytes that differ {}",
                 NARROW[0].load(Relaxed),

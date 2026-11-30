@@ -1276,7 +1276,7 @@ pub fn line(frames: f64) {
         locks[2],
         CHUNKS_MADE.load(Relaxed),
     );
-    if second % 10 == 0 {
+    if second.is_multiple_of(10) {
         let bk = book();
         for (list, what) in [(&bk.changed, "CHANGED"), (&bk.same, "unchanged")] {
             if !list.is_empty() {

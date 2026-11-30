@@ -115,11 +115,11 @@ pub fn run(
                             state.0.push(ms);
                             state.1 += usize::from(!there);
                             let count = state.0.len();
-                            if count % 1000 == 0 {
+                            if count.is_multiple_of(1000) {
                                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
                             }
                             // For a front end's progress bar (`VICTORY_PROGRESS=1`).
-                            if count % 10 == 0 && *PROGRESS {
+                            if count.is_multiple_of(10) && *PROGRESS {
                                 println!("progress {count} of {}", all.len());
                             }
                             drop(state);
