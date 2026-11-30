@@ -1,5 +1,5 @@
 //! Buffers shaders write through views they pick from the heap by an index
-//! they compute (`VICTORY_PICKED_WRITES`; off by default, [`stage`]).
+//! they compute (`VICTORY_PICKED_WRITES`; on by default since the Leonida Continued port, [`stage`]).
 //!
 //! Which views a draw or dispatch writes through is known from its tables
 //! and root parameters, and their ranges are declared: what is written there
@@ -54,13 +54,18 @@ pub(crate) fn on() -> bool {
 
 /// `VICTORY_PICKED_WRITES`: 0 (off), 1 (what is found is declared, so that
 /// no refresh sends title memory over it while a flight may write it, and
-/// not landed), 2 (landed too).
+/// not landed), 2 (landed too). Default 1, as Leonida Continued
+/// (ProjectLeonida/mandy) turned it on after aki-gta6/aki-runtime 975f161
+/// did for skinned characters' torn and flashing triangles (a refresh put
+/// title memory's older bytes over what the skinning passes wrote); they
+/// measured no cost on the frame (-0.02 +-0.75 ms, RTX 4060 Ti).
+/// `VICTORY_PICKED_WRITES=0` turns it off.
 fn stage() -> u8 {
     static STAGE: OnceLock<u8> = OnceLock::new();
     *STAGE.get_or_init(|| match std::env::var("VICTORY_PICKED_WRITES").as_deref() {
-        Ok("1") => 1,
+        Ok("0") => 0,
         Ok("2") => 2,
-        _ => 0,
+        _ => 1,
     })
 }
 
