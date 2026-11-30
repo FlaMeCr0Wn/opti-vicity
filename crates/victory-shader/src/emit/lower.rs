@@ -1128,6 +1128,49 @@ pub(super) fn with_first_half_pairs<R>(translate: impl FnOnce() -> R) -> R {
     result
 }
 
+/// `s_min_*` / `s_max_*` set SCC when the first source is the result (the
+/// comparison's outcome), as RDNA 2 does; before this the flag was left as
+/// the last instruction set it. TaynanGT/Vice-Tay 3c83a33 (reported in
+/// Belobug/VIctory-Belobug-AMD#634), as Leonida Continued carries it.
+/// `VICTORY_SCALAR_MINMAX_SCC=0` restores the old lowering.
+fn scalar_minmax_scc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SCALAR_MINMAX_SCC").is_none_or(|v| v != "0"))
+}
+
+/// `s_lshl{1..4}_add_u32` set SCC to the carry out of the 64-bit sum
+/// `(a << n) + b`, as the RDNA 2 ISA has it; before this SCC was the
+/// result's non-zero test. ReTerryDavis/ReVIctory 9c99926, through
+/// voidopcode/vilocity eaa934e and Leonida Continued.
+/// `VICTORY_LSHL_ADD_SCC=0` restores the old lowering.
+fn lshl_add_scc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LSHL_ADD_SCC").is_none_or(|v| v != "0"))
+}
+
+/// `v_cvt_{i32,u32,flr_i32,rpi_i32}_f32` clamp their operand before the
+/// conversion (NaN to 0; past the range its top, as RDNA 2 does) instead of
+/// leaving it to the host's conversion: in DXIL a conversion out of range is
+/// undefined and a driver may fold it with what follows (a negative level
+/// of a depth pyramid in the culling programs). ReTerryDavis/ReVIctory
+/// a892756, through voidopcode/vilocity eaa934e and Leonida Continued.
+/// `VICTORY_CVT_SATURATE=0` restores the old lowering.
+fn cvt_saturate() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CVT_SATURATE").is_none_or(|v| v != "0"))
+}
+
+/// `v_div_fixup_f32` resolves its zero cases (0/y, x/inf) before a NaN
+/// quotient, as the ISA orders them; a NaN quotient there gave infinity
+/// where 0 belongs. DoubleGhosty/cool_fox 2b2b00fa and
+/// trustno1-coder/VIctory-NVIDIA feb90ade, through voidopcode/vilocity
+/// 83bcc2a and Leonida Continued. `VICTORY_DIV_FIXUP_ZERO_FIRST=0` restores
+/// the old lowering.
+fn div_fixup_zero_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DIV_FIXUP_ZERO_FIRST").is_none_or(|v| v != "0"))
+}
+
 pub(super) fn host_max_wave() -> u32 {
     #[cfg(test)]
     if let Some(lanes) = TEST_HOST_WAVE.get() {
@@ -6542,9 +6585,20 @@ impl<'a> Lower<'a> {
             }
             "s_lshl1_add_u32" | "s_lshl2_add_u32" | "s_lshl3_add_u32" | "s_lshl4_add_u32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
-                let k = self.s.m.i32(u32::from(name.as_bytes()[6] - b'0'));
+                let n = u32::from(name.as_bytes()[6] - b'0');
+                let k = self.s.m.i32(n);
                 let t = self.s.m.bin(c, Bin::Shl, a, k);
-                (self.s.m.bin(c, Bin::Add, t, b), None)
+                let r = self.s.m.bin(c, Bin::Add, t, b);
+                // SCC: whether `(a << n) + b` needs a 33rd bit ([`lshl_add_scc`]):
+                // bits shifted out of `a`, or the add wrapping.
+                let scc = lshl_add_scc().then(|| {
+                    let (back, z) = (self.s.m.i32(32 - n), self.s.m.i32(0));
+                    let out = self.s.m.bin(c, Bin::LShr, a, back);
+                    let shifted_out = self.s.m.cmp(c, pred::NE, out, z);
+                    let wrapped = self.s.m.cmp(c, pred::IULT, r, t);
+                    self.s.m.bin(c, Bin::Or, shifted_out, wrapped)
+                });
+                (r, scc)
             }
             "s_min_u32" | "s_max_u32" | "s_min_i32" | "s_max_i32" => {
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
@@ -6554,8 +6608,9 @@ impl<'a> Lower<'a> {
                     "s_min_i32" => pred::SLT,
                     _ => pred::SGT,
                 };
-                let t = self.s.m.cmp(c, p, a, b);
-                (self.s.m.select(c, t, a, b), None)
+                let first_wins = self.s.m.cmp(c, p, a, b);
+                let scc = if scalar_minmax_scc() { Some(first_wins) } else { None };
+                (self.s.m.select(c, first_wins, a, b), scc)
             }
             "s_abs_i32" => {
                 let a = src32(self, 0)?;
@@ -9105,16 +9160,20 @@ impl<'a> Lower<'a> {
                 let both_inf = self.s.m.bin(c, Bin::And, n_inf, d_inf);
                 let both_zero = self.s.m.bin(c, Bin::And, n_zero, d_zero);
                 let invalid = self.s.m.bin(c, Bin::Or, both_inf, both_zero);
+                let zero_first = div_fixup_zero_first();
                 let make_inf = {
                     let t = self.s.m.bin(c, Bin::Or, n_inf, d_zero);
-                    self.s.m.bin(c, Bin::Or, t, q_nan)
+                    if zero_first { t } else { self.s.m.bin(c, Bin::Or, t, q_nan) }
                 };
                 let make_zero = self.s.m.bin(c, Bin::Or, d_inf, n_zero);
                 let signed_q = self.s.m.bin(c, Bin::Or, sign, q_abs);
                 let signed_inf = self.s.m.bin(c, Bin::Or, sign, kinf);
                 let n_qnan = self.s.m.bin(c, Bin::Or, ni, kqnan_bit);
                 let d_qnan = self.s.m.bin(c, Bin::Or, di, kqnan_bit);
-                let r = self.s.m.select(c, make_zero, sign, signed_q);
+                // With [`div_fixup_zero_first`] a NaN quotient gives infinity
+                // only where no zero case (0/y, x/inf) comes before it.
+                let r = if zero_first { self.s.m.select(c, q_nan, signed_inf, signed_q) } else { signed_q };
+                let r = self.s.m.select(c, make_zero, sign, r);
                 let r = self.s.m.select(c, make_inf, signed_inf, r);
                 let r = self.s.m.select(c, invalid, kneg_qnan, r);
                 let r = self.s.m.select(c, d_nan, d_qnan, r);
@@ -9214,13 +9273,40 @@ impl<'a> Lower<'a> {
                     a = self.unary(27, a);
                 }
                 // D3D's conversions saturate and give 0 for NaN, as the
-                // hardware does (checked on the RX 6700 XT and WARP).
+                // hardware does (checked on the RX 6700 XT and WARP). With
+                // [`cvt_saturate`] the operand is also clamped here first.
                 let op = if name == "v_cvt_u32_f32" {
                     Cast::FpToUi
                 } else {
                     Cast::FpToSi
                 };
+                let over = if cvt_saturate() {
+                    // The bounds are the largest floats inside the range; past
+                    // the top the result is the range's top after the cast.
+                    let (low, high, top) = if name == "v_cvt_u32_f32" {
+                        (0.0f32, 4_294_967_040.0f32, u32::MAX)
+                    } else {
+                        (-2_147_483_648.0f32, 2_147_483_520.0f32, i32::MAX as u32)
+                    };
+                    let nan = self.is_nan_f32(a);
+                    let (low, high) = (self.s.m.f32(low.to_bits()), self.s.m.f32(high.to_bits()));
+                    let over = self.s.m.cmp(c, pred::OGT, a, high);
+                    let t = self.binary(35, a, low);
+                    let t = self.binary(36, t, high);
+                    let zero = self.s.m.f32(0);
+                    a = self.s.m.select(c, nan, zero, t);
+                    Some((over, top))
+                } else {
+                    None
+                };
                 let r = self.s.m.cast(c, op, a, self.s.t.i32);
+                let r = match over {
+                    Some((over, top)) => {
+                        let top = self.s.m.i32(top);
+                        self.s.m.select(c, over, top, r)
+                    }
+                    None => r,
+                };
                 int(self, r)
             }
             "v_cvt_f32_i32" | "v_cvt_f32_u32" | "v_cvt_f32_ubyte0" | "v_cvt_f32_ubyte1"
