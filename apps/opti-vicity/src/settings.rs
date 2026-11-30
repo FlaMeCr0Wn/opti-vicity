@@ -366,7 +366,37 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
             set.push((key.into(), value.into()));
         }
     }
+    // Inherited VICTORY_* variables never reach the engine (`work::engine`),
+    // so an engine switch under measurement goes in [`test_env_file`].
+    for (key, value) in test_environment() {
+        set.retain(|(k, _)| *k != key);
+        set.push((key, value));
+    }
     set
+}
+
+/// `%LOCALAPPDATA%\opti-vicity\test-env.txt`: engine switches being measured,
+/// one `VICTORY_NAME=value` a line (`#` starts a note), put in after the
+/// launcher's own. Deleting the file ends the test.
+pub fn test_env_file() -> PathBuf {
+    local_dir().join("test-env.txt")
+}
+
+fn test_environment() -> Vec<(String, String)> {
+    parse_test_environment(&std::fs::read_to_string(test_env_file()).unwrap_or_default())
+}
+
+fn parse_test_environment(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .filter(|(k, _)| {
+            k.starts_with("VICTORY_")
+                && k.len() > "VICTORY_".len()
+                && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .collect()
 }
 
 /// The folders a release or a build keeps beside the launcher: the launcher's
@@ -469,4 +499,18 @@ fn upscaling(cfg: &Config) -> Vec<(String, String)> {
         put("VICTORY_FRAMEGEN_X", if dlss_fg { framegen.clone() } else { "0".into() });
     }
     set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_test_environment;
+
+    #[test]
+    fn test_environment_takes_only_engine_switches() {
+        let text = "# ReBAR\nVICTORY_WC_BAR = 1\n\nPATH=x\nVICTORY_=1\nvictory_low=1\nVICTORY_SEND_BAR=0 # off\nno equals\n";
+        assert_eq!(
+            parse_test_environment(text),
+            [("VICTORY_WC_BAR".to_owned(), "1".to_owned()), ("VICTORY_SEND_BAR".to_owned(), "0".to_owned())]
+        );
+    }
 }
