@@ -14,7 +14,7 @@
 //! follows the session through its phases:
 //!
 //! * loading (start screens, menus and loading), until the presented frames
-//!   draw `VICTORY_PRIME_WORLD_DRAWS` (default 2000) or more a frame for 10 s
+//!   draw `VICTORY_PRIME_WORLD_DRAWS` (default 200; the title's menus draw about 50, its world 300 to 4000) or more a frame for 10 s
 //!   in a row: the world is drawn. No time limit: the player may sit in the
 //!   menus, and closing the game just ends the session (the launcher sees
 //!   that);
@@ -177,7 +177,7 @@ impl Rules {
             std::env::var(name).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(default)
         };
         Rules {
-            world_draws: number("VICTORY_PRIME_WORLD_DRAWS", 2000.0),
+            world_draws: number("VICTORY_PRIME_WORLD_DRAWS", 200.0),
             world_hold: WORLD_HOLD_S,
             quiet: number("VICTORY_PRIME_QUIET_S", 20.0),
             max: number("VICTORY_PRIME_MAX_S", 300.0),
@@ -191,7 +191,7 @@ const WORLD_HOLD_S: f64 = 10.0;
 const SAMPLE_S: f64 = 1.0;
 /// A longer gap between two samples (no frame presented for that long: a
 /// loading stall) breaks a run of world-sized frames.
-const GAP_S: f64 = 2.5;
+const GAP_S: f64 = 6.0;
 /// Something made this recently shows the phase as world rather than settling.
 const BUSY_S: f64 = 2.0;
 
@@ -278,10 +278,22 @@ fn watch(rules: Rules) {
     }
 }
 
+/// Run before the session ends the process (`victory-hle`'s audio module
+/// takes its mute off).
+static AT_END: OnceLock<fn()> = OnceLock::new();
+
+/// Has `f` run before the session ends the process.
+pub fn at_end(f: fn()) {
+    let _ = AT_END.set(f);
+}
+
 /// Saves what was made and ends the process with `code`.
 fn finish(code: u32, world: Option<f64>, rules: &Rules) -> ! {
     PHASE.store(Phase::Done as u8, Relaxed);
     let saving = Instant::now();
+    if let Some(f) = AT_END.get() {
+        f();
+    }
     crate::pipeline::save_pipeline_cache();
     crate::pipeline::known::flush_now();
     let elapsed = since_start().as_secs_f64();
@@ -347,11 +359,11 @@ mod tests {
         let mut draws = seconds(1, 8, 3000.0);
         draws.push((9.0, 1500.0));
         draws.extend(seconds(10, 15, 3000.0));
-        // No frame presented from 15 s to 20 s: a loading stall.
-        draws.extend(seconds(20, 28, 3000.0));
+        // No frame presented from 15 s to 25 s: a loading stall.
+        draws.extend(seconds(25, 33, 3000.0));
         assert_eq!(world_drawn(&RULES, &draws), None);
-        draws.push((29.0, 3000.0));
-        assert_eq!(world_drawn(&RULES, &draws), Some(29.0));
+        draws.push((34.0, 3000.0));
+        assert_eq!(world_drawn(&RULES, &draws), Some(34.0));
     }
 
     #[test]

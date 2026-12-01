@@ -953,12 +953,13 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             instance,
             std::ptr::null(),
         );
-        // The first-load session's black screen: like the menu's window, over the game's whole
-        // client area.
+        // The first-load session's black screen, over the game's whole client area: owned by the
+        // game's window and not topmost, so that it stays over the game when another program is
+        // in front (the player still sees no picture) and never covers that program.
         let prime = crate::prime::on();
         let prime_window = if prime {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 class.as_ptr(),
                 class.as_ptr(),
                 WS_POPUP,
@@ -966,7 +967,7 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                 0,
                 10,
                 10,
-                std::ptr::null_mut(),
+                game,
                 std::ptr::null_mut(),
                 instance,
                 std::ptr::null(),
@@ -1030,8 +1031,8 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             present(window, &bm, at);
             SetWindowPos(window, HWND_TOPMOST, at.x, at.y, bm.w as i32, bm.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         };
-        // Shown while one of this process's windows is in front, as the panel is: topmost, it
-        // would otherwise cover whatever the player switched to.
+        // Shown whether or not the game is in front: owned by the game's window, it stays just
+        // above it in the order of windows and goes behind whatever the player switched to.
         let draw_prime = || {
             if prime_window.is_null() {
                 return;
@@ -1041,7 +1042,6 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             let show = IsWindow(game) != 0
                 && IsIconic(game) == 0
                 && IsWindowVisible(game) != 0
-                && ours_in_front()
                 && GetClientRect(game, &mut client) != 0
                 && ClientToScreen(game, &mut origin) != 0
                 && client.right > 0
@@ -1069,7 +1069,16 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                 }
             };
             present(prime_window, &bm, at);
-            SetWindowPos(prime_window, HWND_TOPMOST, at.x, at.y, bm.w as i32, bm.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // (Its place in the order of windows is the owner's business: not touched.)
+            SetWindowPos(
+                prime_window,
+                std::ptr::null_mut(),
+                at.x,
+                at.y,
+                bm.w as i32,
+                bm.h as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
         };
         refresh(&mut cpu);
         draw_menu();
