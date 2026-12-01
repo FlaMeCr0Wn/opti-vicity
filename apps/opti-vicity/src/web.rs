@@ -698,7 +698,8 @@ fn on_window(job: impl FnOnce() + Send + 'static) {
 /// window's thread.
 fn cache_info() {
     std::thread::spawn(|| {
-        let cache = folder_size(&settings::cache_dir());
+        // With the driver's own cache for the engine (`crate::drivercache`).
+        let cache = folder_size(&settings::cache_dir()) + crate::drivercache::size();
         let nvidia = dxcache_dir().map(|d| folder_size(&d));
         on_window(move || {
             send(&format!(
@@ -711,8 +712,9 @@ fn cache_info() {
 
 /// A clean test: the launcher's cache (translated shaders, prepared
 /// pipelines, the list of what the game used, the prepared stamp) deleted,
-/// and with `nvidia` what can be deleted of the driver's shader cache. The
-/// saves are elsewhere and untouched.
+/// with the driver's own cache for the engine (`crate::drivercache`), and with
+/// `nvidia` what can be deleted of NVIDIA's shared shader cache. The saves are
+/// elsewhere and untouched.
 fn clear_cache(nvidia: bool) {
     state(|st| st.clearing = true);
     send_state();
@@ -729,7 +731,10 @@ fn clear_cache(nvidia: bool) {
             }
             None => (0, 0),
         };
-        let freed = (before + driver).saturating_sub(left_cache + left_driver);
+        // The driver's own cache for the engine (Windows' D3DSCache, every card):
+        // only the engine's folders, never another program's.
+        let (engine_driver, left_engine_driver) = crate::drivercache::remove();
+        let freed = (before + driver + engine_driver).saturating_sub(left_cache + left_driver + left_engine_driver);
         on_window(move || {
             state(|st| {
                 st.clearing = false;

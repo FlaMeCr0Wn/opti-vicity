@@ -765,8 +765,8 @@ function size(b){ return b == null ? '…' : b < 1073741824 ? Math.round(b / 104
 function openClean(){ $('cleanNv').checked = false; renderClean(); $('clean').classList.add('on'); send('cacheinfo'); }
 function renderClean(){
   $('cleanP').textContent = L(
-    `Apaga ${size(CI && CI.cache)} do cache do opti vicity: shaders traduzidos e pipelines preparados (a lista do que o jogo cria fica, para o Preparar shaders). Na próxima vez que jogar, tudo é carregado do zero (a primeira sessão fica lenta e com travadas, como da primeira vez). O save não é tocado.`,
-    `Deletes ${size(CI && CI.cache)} of opti vicity's cache: translated shaders and prepared pipelines (the list of what the game creates stays, for Prepare shaders). The next time you play, everything loads from scratch (the first session is slow and stalls, as the first time). The save is not touched.`);
+    `Apaga ${size(CI && CI.cache)} do cache do opti vicity: shaders traduzidos, pipelines preparados e o cache que o driver da placa fez só para ele (a lista do que o jogo cria fica, para o Preparar shaders). Na próxima vez que jogar, tudo é carregado do zero (a primeira sessão fica lenta e com travadas, como da primeira vez). O save não é tocado.`,
+    `Deletes ${size(CI && CI.cache)} of opti vicity's cache: translated shaders, prepared pipelines and the cache the graphics driver made for it alone (the list of what the game creates stays, for Prepare shaders). The next time you play, everything loads from scratch (the first session is slow and stalls, as the first time). The save is not touched.`);
   const nv = S && S.nvidia && !(CI && CI.nvidia === null);
   $('cleanNvRow').hidden = !nv;
   $('cleanNvT').textContent = L(`Também o cache de shaders da NVIDIA (${size(CI && CI.nvidia)}). Vale para todos os jogos: eles recompilam os shaders na próxima vez.`,

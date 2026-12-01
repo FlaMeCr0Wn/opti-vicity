@@ -65,6 +65,9 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(settings::logs_dir());
         let mut recorded_none = false;
+        // The driver's cache folders the engine writes in this flow are written
+        // down when it ends, for a clean test to delete (`crate::drivercache`).
+        let _driver = crate::drivercache::Watch::new();
         // The first run for this engine is always the full preparation
         // (`crate::preload`), from the release's seed book if the cache has none.
         let first = !crate::preload::first_run_done(&plan.engine, &plan.cache);

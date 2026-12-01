@@ -13,6 +13,8 @@ fn main() {
 #[cfg(windows)]
 mod crash;
 #[cfg(windows)]
+mod drivercache;
+#[cfg(windows)]
 mod diag;
 #[cfg(windows)]
 mod preload;
