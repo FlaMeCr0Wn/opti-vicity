@@ -134,6 +134,21 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
     cmd
 }
 
+/// Free RAM each compiling process of a full Prepare is given: they were
+/// measured at 0.1-0.4 GB each, and the driver's compiler takes more at times
+/// (Neptune saw 16 at once run the driver out of memory).
+const RAM_PER_JOB: u64 = 3 << 29;
+
+/// How many processes a full Prepare compiles in: every logical core but two
+/// (for the launcher and the system), as far as the free RAM goes, and two
+/// at least. It was half the cores, which left half the CPU idle (8
+/// processes, the CPU at 31-54% on 16 threads with 22 GB free).
+/// `VICTORY_WARM_JOBS` in `test-env.txt` sets it for a test.
+fn prepare_jobs(threads: usize, free_ram: u64) -> usize {
+    let by_ram = usize::try_from(free_ram / RAM_PER_JOB).unwrap_or(usize::MAX);
+    threads.saturating_sub(2).min(by_ram).max(2)
+}
+
 /// Shaders translated, then the pipelines the game was seen using compiled.
 /// Ok(true): there were no pipelines written down yet (a first session).
 fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Result<bool, String> {
@@ -165,12 +180,8 @@ fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Resu
         // never drawn yet are what made the 0.5-2 s waits on first visits.
         // The first run always (`crate::preload`).
         let full = first || grown || plan.force_prepare && !plan.run;
-        // (Half the logical cores: Neptune measured 16 processes running the
-        // driver out of memory.)
-        let jobs = std::thread::available_parallelism()
-            .map_or(4, |n| n.get() / 2)
-            .max(2)
-            .to_string();
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let jobs = prepare_jobs(threads, crate::ram::sample().avail).to_string();
         let args: Vec<&std::ffi::OsStr> = if full {
             vec!["--jobs".as_ref(), jobs.as_ref()]
         } else {
@@ -766,6 +777,18 @@ fn take_nvidia_files(unpacked: &std::path::Path, streamline: &std::path::Path) -
 #[cfg(test)]
 mod nvidia_tests {
     use super::*;
+
+    #[test]
+    fn prepare_takes_all_cores_but_two_as_far_as_the_ram_goes() {
+        const GB: u64 = 1 << 30;
+        // 16 threads, 22 GB free: 14.
+        assert_eq!(prepare_jobs(16, 22 * GB), 14);
+        // 16 threads, 6 GB free: 4.
+        assert_eq!(prepare_jobs(16, 6 * GB), 4);
+        // Little of either: two all the same.
+        assert_eq!(prepare_jobs(4, GB), 2);
+        assert_eq!(prepare_jobs(2, 64 * GB), 2);
+    }
 
     #[test]
     fn certutil_hash_is_read_with_or_without_spaces() {

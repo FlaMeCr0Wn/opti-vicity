@@ -13,8 +13,20 @@ use anyhow::{Context, Result};
 use victory_hle::known_pipelines as known;
 
 /// Pipelines a process makes before another takes its place: the compiler's
-/// and the translations' memory goes with it.
-const AT_ONCE: usize = 40;
+/// and the translations' memory goes with it. It was 40: some 2100 process
+/// starts (a device made, translations read) for a full Prepare of 84k.
+/// `VICTORY_WARM_AT_ONCE` sets it for a test.
+const AT_ONCE: usize = 150;
+
+/// [`AT_ONCE`], or `VICTORY_WARM_AT_ONCE`.
+fn at_once() -> usize {
+    switch("VICTORY_WARM_AT_ONCE").unwrap_or(AT_ONCE)
+}
+
+/// A whole number of 1 or more from the switch `name`.
+fn switch(name: &str) -> Option<usize> {
+    std::env::var(name).ok()?.trim().parse::<usize>().ok().filter(|&n| n > 0)
+}
 /// A pipeline that takes longer is taken for one the compiler hangs on.
 const LONGEST: Duration = Duration::from_secs(180);
 
@@ -98,13 +110,14 @@ pub fn run(
         return Ok(());
     }
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    let jobs = switch("VICTORY_WARM_JOBS").or(jobs).unwrap_or(cores * 2 / 3).max(1);
     println!(
-        "{} pipelines known, {} made before ({tag}), {} bad; {} to make, {jobs} processes",
+        "{} pipelines known, {} made before ({tag}), {} bad; {} to make, {jobs} processes, {} pipelines each before a new one",
         keys.len(),
         done.len(),
         bad.len(),
-        all.len()
+        all.len(),
+        at_once()
     );
     if *PROGRESS {
         println!("progress 0 of {}", all.len());
@@ -119,7 +132,7 @@ pub fn run(
     // process began: not kept, and made again once the list has it.
     let unlisted = Mutex::new(Vec::<usize>::new());
     let pass = |these: &[usize], last: bool| {
-        let chunks: Vec<&[usize]> = these.chunks(AT_ONCE).collect();
+        let chunks: Vec<&[usize]> = these.chunks(at_once()).collect();
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..jobs.min(chunks.len()) {
