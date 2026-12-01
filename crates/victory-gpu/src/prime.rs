@@ -14,8 +14,9 @@
 //! follows the session through its phases:
 //!
 //! * loading (start screens, menus and loading), until the presented frames
-//!   draw `VICTORY_PRIME_WORLD_DRAWS` (default 200; the title's menus draw about 50, its world 300 to 4000) or more a frame for 10 s
-//!   in a row: the world is drawn. No time limit: the player may sit in the
+//!   draw `VICTORY_PRIME_WORLD_DRAWS` (default 200; the title's menus draw
+//!   about 50, its world 300 to 4000) or more a frame in a meter's second:
+//!   the world is drawn. No time limit: the player may sit in the
 //!   menus, and closing the game just ends the session (the launcher sees
 //!   that);
 //! * world and settling ([`blocking`] from here on), until for
@@ -139,7 +140,6 @@ pub(crate) struct Shown {
     pub elapsed: Duration,
     pub translated: u64,
     pub made: u64,
-    pub waiting: u64,
 }
 
 pub(crate) fn shown() -> Shown {
@@ -154,7 +154,6 @@ pub(crate) fn shown() -> Shown {
         elapsed: since_start(),
         translated: TRANSLATED.load(Relaxed),
         made: MADE.load(Relaxed),
-        waiting: crate::pipeline::making(),
     }
 }
 
@@ -185,8 +184,11 @@ impl Rules {
     }
 }
 
-/// Seconds in a row of world-sized frames that mean the world is drawn.
-const WORLD_HOLD_S: f64 = 10.0;
+/// Seconds in a row of world-sized frames that mean the world is drawn: one
+/// meter sample. It was 10 s, and with the world's first frames 2-5 s apart
+/// (waiting on pipelines) its opening scene showed for 20 s before the black
+/// screen; the menus never come near the draws the world takes.
+const WORLD_HOLD_S: f64 = 1.0;
 /// The span of one meter sample: the second before it.
 const SAMPLE_S: f64 = 1.0;
 /// A longer gap between two samples (no frame presented for that long: a
@@ -352,6 +354,16 @@ mod tests {
         assert_eq!(world_drawn(&RULES, &draws), None, "nine seconds are not enough");
         draws.push((40.0, 2600.0));
         assert_eq!(world_drawn(&RULES, &draws), Some(40.0));
+    }
+
+    #[test]
+    fn with_the_default_hold_one_world_sample_draws_the_world() {
+        let rules = Rules { world_draws: 200.0, world_hold: WORLD_HOLD_S, ..RULES };
+        // The menus (about 50), then the world's first frame, 5 s after the last.
+        let mut draws = seconds(1, 60, 50.0);
+        assert_eq!(world_drawn(&rules, &draws), None);
+        draws.push((65.0, 954.0));
+        assert_eq!(world_drawn(&rules, &draws), Some(65.0));
     }
 
     #[test]

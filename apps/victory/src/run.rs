@@ -53,6 +53,13 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    // The cache folders before anything makes the host device: Streamline's
+    // and AMD's FidelityFX's set-up below make it, and the static samplers'
+    // places (`victory_gpu::pipeline::places`) are read from the pipelines'
+    // folder when it is made. Named later (as it was), the places were off for
+    // the whole run and every pipeline with static samplers was compiled in
+    // the game, Prepare's pack unused for them.
+    victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     // DLSS and DLSS frame generation (`VICTORY_DLSS=1`, `VICTORY_FRAMEGEN=dlss`,
     // trustno1's fork): Streamline is loaded before anything of the title or
     // the host GPU, and fails soft; DLSS then takes the title's FidelityFX
@@ -149,7 +156,6 @@ pub fn run(
         },
         None => cfg.cache_subdir("images")?,
     };
-    victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the

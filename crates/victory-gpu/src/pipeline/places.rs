@@ -1103,7 +1103,13 @@ pub(crate) fn start(device: &ID3D12Device) {
             );
             return None;
         }
-        let dir = super::library::folder().or_else(|| PREPARE.get().map(|p| p.0.clone()))?;
+        let Some(dir) = super::library::folder().or_else(|| PREPARE.get().map(|p| p.0.clone())) else {
+            tracing::warn!(
+                "static sampler places: the host device was made before the cache folder was named: \
+                 pipelines with static samplers are made by the driver this run, not from the library or the pack"
+            );
+            return None;
+        };
         Places::start(device, &dir)
     });
 }

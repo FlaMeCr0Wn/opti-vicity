@@ -803,14 +803,14 @@ pub(crate) fn render_prime(shown: &crate::prime::Shown, w: usize, h: usize) -> O
     }
     let secs = shown.elapsed.as_secs();
     let elapsed = format!("{}:{:02}", secs / 60, secs % 60);
+    // Only what is made: the world keeps asking for more as it loads, so an "of how many" would
+    // grow under the player's eyes and read as a false total (none is known the first time).
     let counts = format!(
-        "{} {}  \u{b7}  {} {}  \u{b7}  {} {}",
+        "{} {}  \u{b7}  {} {}",
         shown.translated,
         t("shaders traduzidos", "shaders translated"),
         shown.made,
         t("pipelines prontos", "pipelines ready"),
-        shown.waiting,
-        t("na fila", "queued"),
     );
     let done = shown.phase == crate::prime::Phase::Done;
     let lines: [(usize, &str, [u8; 3], i32); 5] = [
@@ -1217,7 +1217,6 @@ mod tests {
             elapsed: std::time::Duration::from_secs(197),
             translated: 3412,
             made: 1876,
-            waiting: 14,
         };
         save_bmp(&render_prime(&prime, 1920, 1080).unwrap(), &dir.join("prime.bmp"));
         save_bmp(&render_prime_banner(1080).unwrap(), &dir.join("prime_banner.bmp"));
