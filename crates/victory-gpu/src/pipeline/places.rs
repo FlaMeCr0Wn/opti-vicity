@@ -1157,6 +1157,15 @@ pub fn unlisted() -> u64 {
 /// differ from a `warm` process's (something that makes static samplers on
 /// the device before the list, in one and not the other) keeps the pack
 /// from holding pipelines with the wrong places.
+///
+/// With no runs' library there yet (after the launcher's "Limpar", or in a
+/// new engine's folder), or one the driver refuses, there was nothing to
+/// check against, and only a game session could store the small pipelines:
+/// the first one after it compiled every pipeline with static samplers in
+/// play. Prepare then stores them itself, in a library of its own written
+/// where a run takes its library from ([`Places::check_runs`]); the result
+/// has no place checked the same, and those stored as new. A library the
+/// driver takes is never written over: it holds the runs' pipelines.
 pub fn check_prepared(dir: &Path) -> Result<(usize, usize, String), String> {
     prepare_in(dir, false);
     let host = crate::host::host().ok_or("no host device")?;
@@ -1164,15 +1173,54 @@ pub fn check_prepared(dir: &Path) -> Result<(usize, usize, String), String> {
         .get()
         .and_then(Option::as_ref)
         .ok_or("no places held (no list, or VICTORY_LIBRARY_STATIC_SAMPLERS set)")?;
-    let library = super::library::open_runs_library(dir).ok_or("no pipeline library of the runs")?;
-    let checked = places.check(&host.device, &library).map_err(|e| e.to_string())?;
-    if let Some(first) = checked.differ.first() {
-        return Err(format!("{} places differ from the runs' (first {first})", checked.differ.len()));
+    let runs = super::library::open_runs_library(dir).ok_or("the runs' pipeline library could not be read")?;
+    places.check_runs(&host.device, &runs)
+}
+
+impl Places {
+    /// [`check_prepared`] against `runs`: checked against a runs' library,
+    /// or stored into an empty one that is then written in its place.
+    ///
+    /// Why storing them is safe: a run makes the listed samplers in the same
+    /// order at the start of its device ([`Places::start`]), then checks its
+    /// places against these pipelines exactly as against ones a run stored.
+    /// If something made its places differ from this process's, that check
+    /// fails and the run's pipelines with static samplers are made by the
+    /// driver, as before: the pack's placed pipelines are then not used.
+    fn check_runs(
+        &self,
+        device: &ID3D12Device,
+        runs: &super::library::RunsLibrary,
+    ) -> Result<(usize, usize, String), String> {
+        use super::library::RunsLibrary;
+        let (library, seed) = match runs {
+            RunsLibrary::Kept(library) => (library, None),
+            RunsLibrary::Empty(seed) => (&seed.library, Some(seed)),
+        };
+        let checked = self.check(device, library).map_err(|e| e.to_string())?;
+        if let Some(first) = checked.differ.first() {
+            return Err(format!("{} places differ from the runs' (first {first})", checked.differ.len()));
+        }
+        if let Some(seed) = seed {
+            if checked.new == 0 {
+                return Err("no runs' library yet, and no probe pipeline was made".into());
+            }
+            let bytes = seed
+                .write()
+                .map_err(|e| format!("no runs' library yet, and the probe pipelines could not be written: {e}"))?;
+            tracing::info!(
+                bytes,
+                "static sampler places: no runs' library yet; Prepare stored {} probe pipelines for the runs to check against ({})",
+                checked.new,
+                self.list.id
+            );
+            return Ok((0, checked.new, self.list.id.clone()));
+        }
+        if checked.same == 0 {
+            return Err(format!("no place to compare with the runs' ({} new)", checked.new));
+        }
+        Ok((checked.same, checked.new, self.list.id.clone()))
     }
-    if checked.same == 0 {
-        return Err(format!("no place to compare with the runs' ({} new)", checked.new));
-    }
-    Ok((checked.same, checked.new, places.list.id.clone()))
 }
 
 /// How a host pipeline with static samplers uses the pipeline library.

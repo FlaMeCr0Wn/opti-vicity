@@ -551,17 +551,95 @@ fn library() -> Option<&'static Library> {
         .as_ref()
 }
 
+/// The runs' library as [`open_runs_library`] found it.
+pub(super) enum RunsLibrary {
+    /// One the host took: it holds the runs' pipelines, and is only read.
+    Kept(Library),
+    /// None there yet (the launcher's "Limpar", a new engine's folder), or
+    /// one the host refused (another adapter or driver, damage): an empty
+    /// library on this device, which may be written where a run takes its
+    /// library from ([`Seed::write`]).
+    Empty(Seed),
+}
+
+/// An empty library in place of the runs' (see [`RunsLibrary::Empty`]).
+pub(super) struct Seed {
+    pub(super) library: Library,
+    /// Where a run takes its library from.
+    file: std::path::PathBuf,
+    /// The refused file's size and time (`None`: there was no file), so
+    /// that a library a run saved meanwhile is not written over.
+    was: Option<(u64, std::time::SystemTime)>,
+}
+
+/// The size and time of the file at `path`, if there is one.
+fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH)))
+}
+
 /// The runs' library in `dir`, read only, for a process that keeps no
 /// library of its own (a `victory warm` process checking its static sampler
-/// places: `places::check_prepared`). Never saved; `None` without a file.
-pub(super) fn open_runs_library(dir: &std::path::Path) -> Option<Library> {
+/// places: `places::check_prepared`). Never saved by itself; `None` if
+/// there is a file that cannot be read.
+pub(super) fn open_runs_library(dir: &std::path::Path) -> Option<RunsLibrary> {
     let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
-    let path = dir.join(LIBRARY_FILE);
-    let blob = match Mapped::open(&path) {
-        Some(file) => Blob::Mapped(file),
-        None => Blob::Held(std::fs::read(&path).ok().filter(|b| !b.is_empty())?),
+    open_runs_library_on(&device, dir)
+}
+
+/// [`open_runs_library`] on `device`.
+pub(super) fn open_runs_library_on(device: &ID3D12Device1, dir: &std::path::Path) -> Option<RunsLibrary> {
+    // As a run takes it ([`Blob::of`]): a library a save left beside the
+    // file first. Nothing is renamed here.
+    let next = dir.join(NEXT_FILE);
+    let file = if next.exists() { next } else { dir.join(LIBRARY_FILE) };
+    let was = stamp(&file);
+    let blob = match Mapped::open(&file) {
+        Some(mapped) => Blob::Mapped(mapped),
+        None => match std::fs::read(&file) {
+            Ok(bytes) if !bytes.is_empty() => Blob::Held(bytes),
+            Ok(_) => Blob::None,
+            // There, but not read: taken for one the host would take.
+            Err(_) if was.is_some() => return None,
+            Err(_) => Blob::None,
+        },
     };
-    open(&device, blob)
+    let library = open(device, blob)?;
+    if !matches!(library._blob, Blob::None) {
+        return Some(RunsLibrary::Kept(library));
+    }
+    Some(RunsLibrary::Empty(Seed { library, file, was }))
+}
+
+impl Seed {
+    /// Writes the library where a run takes its library from, through a
+    /// file beside it renamed over it (as [`save`] does): the bytes
+    /// written. Refused if a library is there now that was not when it was
+    /// opened, or one that changed since: a run saved it meanwhile, and it
+    /// holds the runs' pipelines.
+    pub(super) fn write(&self) -> std::io::Result<usize> {
+        // SAFETY: a plain query.
+        let size = unsafe { self.library.library.GetSerializedSize() };
+        let mut name = self.file.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".seed-{}", std::process::id()));
+        let tmp = self.file.with_file_name(name);
+        let written = serialise(&self.library.library, &tmp, size).and_then(|()| match self.was {
+            // A link fails where a file is there by now; a file system
+            // without links has it renamed if there is still none.
+            None => std::fs::hard_link(&tmp, &self.file).or_else(|e| {
+                if e.kind() != std::io::ErrorKind::AlreadyExists && !self.file.exists() {
+                    std::fs::rename(&tmp, &self.file)
+                } else {
+                    Err(e)
+                }
+            }),
+            Some(was) if stamp(&self.file) == Some(was) => std::fs::rename(&tmp, &self.file),
+            Some(_) => Err(std::io::Error::other("the library's file changed meanwhile")),
+        });
+        // Gone after a rename; the second name after a link.
+        let _ = std::fs::remove_file(&tmp);
+        written.map(|()| size)
+    }
 }
 
 /// The library in `blob`, or an empty one if the host rejects the blob (an

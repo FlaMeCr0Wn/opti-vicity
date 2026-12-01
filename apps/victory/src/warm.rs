@@ -222,7 +222,8 @@ fn places() -> Option<String> {
 }
 
 /// The list's name in a line of [`places_check`] that says the places are
-/// the runs'.
+/// the runs' (or, "same 0", that it stored the probes the runs check
+/// against: no runs' library was there yet).
 fn places_list(line: &str) -> Option<String> {
     let rest = line.strip_prefix("places same ")?;
     let list = rest.split_once(" list ")?.1.split(':').next()?.trim();
@@ -234,6 +235,11 @@ fn places_check(dir: &Path) -> Result<()> {
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     match known::check_places(dir) {
+        // No place the same: there was no runs' library, and this process
+        // stored the probes the runs check against (`places::check_prepared`).
+        Ok((0, new, list)) => println!(
+            "places same 0 new {new} list {list}: no runs' library yet, Prepare stored {new} probe pipelines for the runs to check against; pipelines with static samplers go into the pack"
+        ),
         Ok((same, new, list)) => {
             println!("places same {same} new {new} list {list}: pipelines with static samplers go into the pack")
         }
@@ -350,6 +356,11 @@ mod tests {
             Some("8cb5a28b9d3481ce")
         );
         assert_eq!(places_list("places not used (3 places differ from the runs' (first 0)): pipelines with static samplers are made, not kept"), None);
+        assert_eq!(
+            places_list("places same 0 new 39 list 8cb5a28b9d3481ce: no runs' library yet, Prepare stored 39 probe pipelines for the runs to check against; pipelines with static samplers go into the pack").as_deref(),
+            Some("8cb5a28b9d3481ce")
+        );
+        assert_eq!(places_list("places not used (no runs' library yet, and the probe pipelines could not be written: the library's file changed meanwhile): pipelines with static samplers are made, not kept"), None);
         assert_eq!(places_list("places not checked: the process said nothing"), None);
         assert_eq!(places_list("places same 1 new 0 list x1: no"), None);
     }

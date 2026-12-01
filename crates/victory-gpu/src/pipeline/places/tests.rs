@@ -245,3 +245,33 @@ fn the_probe_runs_on_the_software_adapter() {
     // The plain samplers read levels: not all zeros.
     assert!(wrote[0].iter().chain(&wrote[SLOT]).any(|&w| w != 0));
 }
+
+/// On the software adapter: with no runs' library in the folder, Prepare's
+/// check stores the probes in an empty library and writes it; a run (here a
+/// second start of the same list) then checks every place against them,
+/// and a library the driver takes is never written over.
+#[test]
+fn prepare_stores_the_probes_when_the_runs_have_no_library() {
+    use super::super::library::{RunsLibrary, open_runs_library_on};
+    let _turn = crate::indirect::tests::warp_turn();
+    let Some(device) = crate::inplace::tests::warp() else {
+        eprintln!("no software adapter here: nothing looked at");
+        return;
+    };
+    let Ok(device1) = device.cast::<ID3D12Device1>() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let places = Places::start(&device, dir.path()).expect("places");
+    let runs = open_runs_library_on(&device1, dir.path()).expect("an empty library");
+    assert!(matches!(runs, RunsLibrary::Empty(_)));
+    let (same, new, list) = places.check_runs(&device, &runs).expect("probes stored");
+    assert_eq!((same, new, list.as_str()), (0, 2, places.list.id.as_str()), "FRONT and END");
+    drop(runs);
+    let file = dir.path().join("host-pipelines.bin");
+    let written = std::fs::metadata(&file).expect("the library written");
+    let again = Places::start(&device, dir.path()).expect("places again");
+    let runs = open_runs_library_on(&device1, dir.path()).expect("the written library");
+    assert!(matches!(runs, RunsLibrary::Kept(_)), "the driver takes what Prepare wrote");
+    assert_eq!(again.check_runs(&device, &runs).expect("checked"), (2, 0, places.list.id.clone()));
+    drop(runs);
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written.modified().unwrap());
+}
