@@ -100,6 +100,8 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     if shaders.is_empty() || !book.keys.insert(id) {
         return;
     }
+    // New to the book: the first-load session goes on while the title asks for these.
+    crate::prime::pipeline_asked();
     let mut entry = id.to_vec();
     entry.push(shaders.len() as u8);
     for s in shaders {

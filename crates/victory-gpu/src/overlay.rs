@@ -754,7 +754,7 @@ fn phase_text(phase: crate::prime::Phase) -> &'static str {
     let t = crate::menu::t;
     match phase {
         Phase::Loading => t("Carregando\u{2026}", "Loading\u{2026}"),
-        Phase::World | Phase::Settling => t("Mundo carregado, compilando o que falta\u{2026}", "World loaded, compiling what is left\u{2026}"),
+        Phase::World | Phase::Settling => t("Mundo carregado, anotando o que ele usa\u{2026}", "World loaded, noting what it uses\u{2026}"),
         Phase::Done => t("Pronto, reiniciando\u{2026}", "Done, restarting\u{2026}"),
     }
 }

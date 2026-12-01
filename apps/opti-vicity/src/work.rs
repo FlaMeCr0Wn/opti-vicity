@@ -74,9 +74,11 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         if first {
             crate::preload::seed_book(&plan.cache);
         }
-        // A new engine, or no book yet: the world is loaded once behind a
-        // black screen first ([`prime`]), so that the preparation has the
-        // book of what it draws and the game starts already prepared.
+        // The first run for this engine (a new engine, or the first-run mark
+        // deleted with the cache by a clean test; the book is not looked at):
+        // the world is loaded once behind a black screen first ([`prime`]), so
+        // that the list of what it draws with is written again and the book
+        // has whatever it lacked, and the game starts already prepared.
         if first && plan.run {
             let ended = prime(&plan, &post);
             if STOPPED.load(Ordering::Relaxed) {

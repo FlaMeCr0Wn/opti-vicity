@@ -1,12 +1,13 @@
 //! The first-load session (`VICTORY_PRIME=1`): the launcher starts the game
-//! this way the first time a new engine runs or when there is no shader book.
+//! this way on the first run of an engine (a new engine, or a clean test
+//! that deleted the cache with its first-run mark).
 //! The player gets through the title's start screens and into their world
 //! as usual (a banner at the top of the game window, `crate::overlay`, says
 //! what is going on); once the world is drawn the session takes over: the
 //! picture is covered by a black screen with the session's progress, the
 //! title gets no player input ([`crate::menu::input_blocked`], and a resting
 //! pad for real controllers) and its sound is silenced (`victory-hle`'s audio
-//! module), until it has compiled what the world asked for. The scripted
+//! module), until the world stops asking for new pipelines. The scripted
 //! presses (`VICTORY_AUTO_INPUT`, `VICTORY_AUTO_A`) reach the title all the
 //! same. F1 and F10 do nothing for the whole session.
 //!
@@ -20,8 +21,13 @@
 //!   menus, and closing the game just ends the session (the launcher sees
 //!   that);
 //! * world and settling ([`blocking`] from here on), until for
-//!   `VICTORY_PRIME_QUIET_S` (default 20) seconds no shader was translated,
-//!   no host pipeline was made and none waits to be made;
+//!   `VICTORY_PRIME_QUIET_S` (default 15) seconds the title asked for no
+//!   pipeline new to the book. What is still compiling is not waited for: the book and
+//!   the list of what the world draws with are written when the title asks,
+//!   and Prepare compiles all of it right after, with processes of its own
+//!   (60-120 pipelines a second against about 8 by the workers in the game,
+//!   measured 2026-12-01: the session went on 4 minutes after the world for
+//!   pipelines Prepare made again anyway);
 //! * done: the pipeline library is saved, the shader book written, and the
 //!   process ends with [`DONE_CODE`], on which the launcher compiles
 //!   everything and starts the game as usual.
@@ -37,7 +43,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The exit code of the session's end: the world was drawn and (unless
-/// `VICTORY_PRIME_MAX_S` came first) everything it asked for was made.
+/// `VICTORY_PRIME_MAX_S` came first) it stopped asking for new pipelines.
 pub const DONE_CODE: u32 = 83;
 
 /// `VICTORY_PRIME=1`: this run is the first-load session. Read once; the
@@ -53,7 +59,7 @@ pub fn on() -> bool {
                 quiet_s = rules.quiet,
                 max_s = rules.max,
                 "first-load session (VICTORY_PRIME=1): the player enters the world; from there a black screen, \
-                 no sound and no player input until nothing is left to compile, then the game ends itself"
+                 no sound and no player input until it stops asking for new pipelines, then the game ends itself"
             );
             START.get_or_init(Instant::now);
             let spawned = std::thread::Builder::new().name("victory-prime".into()).spawn(move || watch(rules));
@@ -78,11 +84,11 @@ pub(crate) enum Phase {
     /// The player is on the start screens or the title is loading: the
     /// world is not drawn yet.
     Loading,
-    /// The world is drawn and the title is still translating shaders or
-    /// making pipelines (something in the last [`BUSY_S`] seconds).
+    /// The world is drawn and the title is still asking for new pipelines
+    /// (one in the last [`BUSY_S`] seconds).
     World,
-    /// The world is drawn and nothing has been made for a while: counting
-    /// towards `VICTORY_PRIME_QUIET_S`.
+    /// The world is drawn and no new pipeline was asked for a while:
+    /// counting towards `VICTORY_PRIME_QUIET_S`.
     Settling,
     /// Saving, then the process ends.
     Done,
@@ -93,7 +99,7 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// Shaders translated and host pipelines made since the start.
 static TRANSLATED: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicU64 = AtomicU64::new(0);
-/// Milliseconds after the start of the last translation or pipeline made.
+/// Milliseconds after the start of the last pipeline the title asked for anew.
 static LAST_MS: AtomicU64 = AtomicU64::new(0);
 static PHASE: AtomicU8 = AtomicU8::new(Phase::Loading as u8);
 /// Each second's draws per presented frame, with its time (seconds after the
@@ -110,7 +116,6 @@ pub(crate) fn shader_translated() {
         return;
     }
     TRANSLATED.fetch_add(1, Relaxed);
-    LAST_MS.fetch_max(since_start().as_millis() as u64, Relaxed);
 }
 
 /// A host pipeline was made, compiled or loaded from the library
@@ -120,6 +125,13 @@ pub(crate) fn pipeline_made() {
         return;
     }
     MADE.fetch_add(1, Relaxed);
+}
+
+/// The title created a pipeline new to the book (`pipeline::known::note`).
+pub(crate) fn pipeline_asked() {
+    if !on() {
+        return;
+    }
     LAST_MS.fetch_max(since_start().as_millis() as u64, Relaxed);
 }
 
@@ -178,7 +190,7 @@ impl Rules {
         Rules {
             world_draws: number("VICTORY_PRIME_WORLD_DRAWS", 200.0),
             world_hold: WORLD_HOLD_S,
-            quiet: number("VICTORY_PRIME_QUIET_S", 20.0),
+            quiet: number("VICTORY_PRIME_QUIET_S", 15.0),
             max: number("VICTORY_PRIME_MAX_S", 300.0),
         }
     }
@@ -231,13 +243,13 @@ pub(crate) enum Verdict {
 
 /// The phase rule. `now` is seconds after the start, `draws` the meter's
 /// samples (seconds after the start, draws per frame) in order,
-/// `last_activity` the seconds after the start of the last shader
-/// translated or pipeline made, `waiting` the pipelines queued and not made.
-pub(crate) fn judge(rules: &Rules, now: f64, draws: &[(f64, f64)], last_activity: f64, waiting: u64) -> Verdict {
+/// `last_asked` the seconds after the start of the last pipeline the title
+/// asked for anew. Pipelines still compiling do not count: Prepare makes them.
+pub(crate) fn judge(rules: &Rules, now: f64, draws: &[(f64, f64)], last_asked: f64) -> Verdict {
     // No limit before the world: the player takes the time they take.
     let Some(world) = world_drawn(rules, draws) else { return Verdict::Going(Phase::Loading) };
-    // Quiet from the world's frames on: what was made while loading does not count.
-    let quiet_since = if waiting > 0 { now } else { world.max(last_activity) };
+    // Quiet from the world's frames on: what was asked for while loading does not count.
+    let quiet_since = world.max(last_asked);
     let quiet = now - quiet_since;
     if quiet >= rules.quiet || now - world >= rules.max {
         return Verdict::End(DONE_CODE);
@@ -251,14 +263,10 @@ fn watch(rules: Rules) {
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let now = since_start();
-        let waiting = crate::pipeline::making();
-        if waiting > 0 {
-            LAST_MS.fetch_max(now.as_millis() as u64, Relaxed);
-        }
         let last = LAST_MS.load(Relaxed) as f64 / 1000.0;
         let (verdict, world) = {
             let draws = DRAWS.lock().unwrap_or_else(|e| e.into_inner());
-            (judge(&rules, now.as_secs_f64(), &draws, last, waiting), world_drawn(&rules, &draws))
+            (judge(&rules, now.as_secs_f64(), &draws, last), world_drawn(&rules, &draws))
         };
         match verdict {
             Verdict::Going(phase) => {
@@ -267,9 +275,9 @@ fn watch(rules: Rules) {
                         at_s = format!("{:.1}", world.unwrap_or(0.0)),
                         translated = TRANSLATED.load(Relaxed),
                         made = MADE.load(Relaxed),
-                        waiting,
+                        waiting = crate::pipeline::making(),
                         "first-load session: the world is drawn; black screen, no sound, no player input \
-                         until the compiling stops"
+                         until the title stops asking for new pipelines"
                     );
                 }
                 shown = phase;
@@ -302,15 +310,15 @@ fn finish(code: u32, world: Option<f64>, rules: &Rules) -> ! {
     let last = LAST_MS.load(Relaxed) as f64 / 1000.0;
     let world = world.unwrap_or(elapsed);
     let why = if elapsed - world.max(last) < rules.quiet {
-        "VICTORY_PRIME_MAX_S came before the compiling stopped"
+        "VICTORY_PRIME_MAX_S came before the title stopped asking for new pipelines"
     } else {
-        "the world is drawn and nothing is left to compile"
+        "the world is drawn and the title asks for no new pipelines (Prepare compiles what is left)"
     };
     tracing::info!(
         code,
         elapsed_s = format!("{elapsed:.1}"),
         world_at_s = format!("{world:.1}"),
-        last_made_s = format!("{last:.1}"),
+        last_asked_s = format!("{last:.1}"),
         translated = TRANSLATED.load(Relaxed),
         made = MADE.load(Relaxed),
         waiting = crate::pipeline::making(),
@@ -344,7 +352,7 @@ mod tests {
     #[test]
     fn menus_are_loading_for_as_long_as_they_take() {
         let draws = seconds(1, 3600, 400.0);
-        assert_eq!(judge(&RULES, 3600.0, &draws, 0.0, 0), Verdict::Going(Phase::Loading));
+        assert_eq!(judge(&RULES, 3600.0, &draws, 0.0), Verdict::Going(Phase::Loading));
     }
 
     #[test]
@@ -388,26 +396,28 @@ mod tests {
     #[test]
     fn quiet_after_the_world_ends_the_session() {
         let draws = seconds(1, 100, 3000.0);
-        // The world at 10 s; the last pipeline made at 50 s.
-        assert_eq!(judge(&RULES, 51.0, &draws, 50.0, 0), Verdict::Going(Phase::World));
-        assert_eq!(judge(&RULES, 60.0, &draws, 50.0, 0), Verdict::Going(Phase::Settling));
-        assert_eq!(judge(&RULES, 69.9, &draws, 50.0, 0), Verdict::Going(Phase::Settling));
-        assert_eq!(judge(&RULES, 70.0, &draws, 50.0, 0), Verdict::End(DONE_CODE));
+        // The world at 10 s; the last new pipeline asked for at 50 s.
+        assert_eq!(judge(&RULES, 51.0, &draws, 50.0), Verdict::Going(Phase::World));
+        assert_eq!(judge(&RULES, 60.0, &draws, 50.0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 69.9, &draws, 50.0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 70.0, &draws, 50.0), Verdict::End(DONE_CODE));
     }
 
     #[test]
     fn quiet_counts_from_the_world_not_from_loading() {
         let mut draws = seconds(1, 40, 100.0);
         draws.extend(seconds(41, 80, 3000.0));
-        // Nothing made since 5 s, the world at 50 s: quiet from 50 s.
-        assert_eq!(judge(&RULES, 60.0, &draws, 5.0, 0), Verdict::Going(Phase::Settling));
-        assert_eq!(judge(&RULES, 70.0, &draws, 5.0, 0), Verdict::End(DONE_CODE));
+        // Nothing new asked for since 5 s, the world at 50 s: quiet from 50 s.
+        assert_eq!(judge(&RULES, 60.0, &draws, 5.0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 70.0, &draws, 5.0), Verdict::End(DONE_CODE));
     }
 
     #[test]
-    fn queued_pipelines_keep_it_going() {
+    fn new_pipelines_asked_for_keep_it_going() {
         let draws = seconds(1, 100, 3000.0);
-        assert_eq!(judge(&RULES, 90.0, &draws, 10.0, 3), Verdict::Going(Phase::World));
+        // The world at 10 s, a new pipeline asked for at 89 s.
+        assert_eq!(judge(&RULES, 90.0, &draws, 89.0), Verdict::Going(Phase::World));
+        assert_eq!(judge(&RULES, 109.0, &draws, 89.0), Verdict::End(DONE_CODE));
     }
 
     #[test]
@@ -415,8 +425,8 @@ mod tests {
         // Ten minutes in the menus, the world at 610 s, busy ever after.
         let mut draws = seconds(1, 600, 100.0);
         draws.extend(seconds(601, 1000, 3000.0));
-        assert_eq!(judge(&RULES, 909.5, &draws, 909.0, 5), Verdict::Going(Phase::World));
-        assert_eq!(judge(&RULES, 910.0, &draws, 909.0, 5), Verdict::End(DONE_CODE));
+        assert_eq!(judge(&RULES, 909.5, &draws, 909.0), Verdict::Going(Phase::World));
+        assert_eq!(judge(&RULES, 910.0, &draws, 909.0), Verdict::End(DONE_CODE));
     }
 
     #[test]
@@ -427,9 +437,11 @@ mod tests {
             assert!(!blocking());
             pipeline_made();
             shader_translated();
+            pipeline_asked();
             frame(5000.0);
             assert_eq!(MADE.load(Relaxed), 0);
             assert_eq!(TRANSLATED.load(Relaxed), 0);
+            assert_eq!(LAST_MS.load(Relaxed), 0);
             assert!(DRAWS.lock().unwrap().is_empty());
         }
     }

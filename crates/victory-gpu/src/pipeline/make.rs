@@ -466,6 +466,11 @@ fn wait_once() -> bool {
 
 /// Waits for `p` while frame `frame` has budget left.
 fn wait(p: &Pending, frame: u64) {
+    // Behind the first-load session's black screen nobody sees a dropped draw, and
+    // waiting only slows the world's loading, which is what the session watches.
+    if crate::prime::blocking() {
+        return;
+    }
     let screen = p.screen && screens_first();
     let budget = if screen { screen_budget() } else { wait_budget() };
     if budget.is_zero() {

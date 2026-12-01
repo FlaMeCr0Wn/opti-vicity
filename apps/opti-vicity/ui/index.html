@@ -436,7 +436,7 @@
           <button class="btn sm" onclick="send('seed')" data-en="Make the seed">Gerar semente</button></div>
         <div class="row"><div class="t"><b data-en="Warn before playing unprepared">Avisar antes de jogar sem preparar</b><span data-en="Asks whether to prepare first when many shaders are missing">Pergunta se quer preparar antes quando faltam muitos shaders</span></div>
           <button class="sw" id="askSw" onclick="send(S&&S.noask?'ask|1':'ask|0')" aria-label="Avisar"></button></div>
-        <div class="row"><div class="t"><b data-en="Clean test">Teste limpo</b><span id="cleanS" data-en="Deletes the translated shaders and the prepared pipelines, so everything is made from scratch, as the first time. The list of what the game creates stays, for Prepare. The save is not touched.">Apaga os shaders traduzidos e os pipelines preparados, para tudo ser feito do zero, como na primeira vez. A lista do que o jogo cria fica, para o Preparar. O save não é tocado.</span></div>
+        <div class="row"><div class="t"><b data-en="Clean test">Teste limpo</b><span id="cleanS" data-en="Deletes the translated shaders, the prepared pipelines and the graphics driver's cache for the engine, so everything is made from scratch, as the first time (the black-screen load included). The list of what the game creates stays, for Prepare. The save is not touched.">Apaga os shaders traduzidos, os pipelines preparados e o cache do driver de vídeo para o motor, para tudo ser feito do zero, como na primeira vez (com a carga de tela preta). A lista do que o jogo cria fica, para o Preparar. O save não é tocado.</span></div>
           <button class="btn sm danger" id="cleanBtn" onclick="openClean()" data-en="Clear…">Limpar…</button></div>
         <div class="note" id="nvNote" hidden></div>
       </div>
@@ -661,9 +661,9 @@ function meter(text, pct, o = {}){
     : o.hide ? (o.note || '') : text + pctTxt + (o.note ? '<br>' + o.note : '');
 }
 // Disk the pack of prepared shaders takes, per pipeline known: a full Prepare
-// on an RTX 3080 Ti packed 59,867 of 83,658 (those with static samplers are
-// left out) in 770 MB, ~12.9 KB each; with all of them in, ~1.1 GB.
-const PACK_BYTES_EACH = 13 * 1024;
+// on an RTX 3080 Ti (2026-12-01, static samplers packed too) packed 74,260 of
+// 83,574 in 2.51 GB, ~30 KB per pipeline known.
+const PACK_BYTES_EACH = 30 * 1024;
 function renderMeter(){
   if (!S) return;
   const li = leftInfo(), dot = c => `<span class="dotc ${c}"></span>`;
