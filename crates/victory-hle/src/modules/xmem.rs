@@ -124,7 +124,13 @@ pub extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. What the
+            // GPU may do with the part is noted all the same: one buffer
+            // lies over parts of different GPU protection
+            // (`VICTORY_GPU_RO_SKIP`).
+            if !base.is_null() {
+                note_gpu_protection(base as usize, size, asked);
+            }
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -190,12 +196,83 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
+    // (`VICTORY_MEM_CENSUS=1`) What the title asked this memory to be.
+    // Placeholders too: physical pages are mapped into them later at the
+    // same addresses, and without them the census put the copies of those
+    // pages (the most of all) under "no allocation of the title's".
+    if !at.is_null() {
+        victory_gpu::title_memory_class(at as usize, size, asked, flags);
+    }
     // Write-combined: memory the title's CPU writes and does not read.
     if !at.is_null() && asked & 0x400 != 0 {
         victory_gpu::title_memory_write_combined(at as usize, size);
     }
+    if !at.is_null() {
+        // A new reservation: nothing noted earlier at its addresses holds.
+        if kind & MEM_RESERVE != 0
+            && let Some((page_at, page_size)) = page_aligned_range(at as usize, size)
+        {
+            victory_gpu::title_memory_gpu_writable(page_at, page_size);
+        }
+        note_gpu_protection(at as usize, size, asked);
+    }
     note_protection(asked, kind, flags, at as usize, size);
     at
+}
+
+/// The console's GPU protection bits in `XMemVirtualAlloc`'s `protect`
+/// (Xbox GDK `winnt.h`). `PAGE_GRAPHICS_NOACCESS` (0x800) is left out of
+/// both: titles pass it on empty placeholder reservations before replacing
+/// their parts. (`VICTORY_GPU_RO_SKIP`, ported from VIctory-SandBar,
+/// GPL-3.0-or-later.)
+const PAGE_GRAPHICS_NOACCESS: u32 = 0x0000_0800;
+const PAGE_GRAPHICS_READONLY: u32 = 0x0000_1000;
+const PAGE_GRAPHICS_READWRITE: u32 = 0x0000_2000;
+const PAGE_GRAPHICS_EXECUTE: u32 = 0x0000_4000;
+const PAGE_GRAPHICS_EXECUTE_READ: u32 = 0x0000_8000;
+const PAGE_GRAPHICS_EXECUTE_READWRITE: u32 = 0x0001_0000;
+const PAGE_GRAPHICS_RO_MASK: u32 = PAGE_GRAPHICS_READONLY | PAGE_GRAPHICS_EXECUTE | PAGE_GRAPHICS_EXECUTE_READ;
+const PAGE_GRAPHICS_RW_MASK: u32 = PAGE_GRAPHICS_READWRITE | PAGE_GRAPHICS_EXECUTE_READWRITE;
+
+/// `[at, at + size)` grown to whole 4 KiB host pages.
+fn page_aligned_range(at: usize, size: usize) -> Option<(usize, usize)> {
+    const HOST_PAGE: usize = 4096;
+    if at == 0 || size == 0 {
+        return None;
+    }
+    let start = at & !(HOST_PAGE - 1);
+    let end = at.checked_add(size)?.checked_next_multiple_of(HOST_PAGE)?;
+    Some((start, end - start))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuProtection {
+    ReadOnly,
+    Clear,
+    Keep,
+}
+
+fn classify_gpu_protection(asked: u32) -> GpuProtection {
+    if asked & PAGE_GRAPHICS_RO_MASK != 0 && asked & PAGE_GRAPHICS_RW_MASK == 0 {
+        GpuProtection::ReadOnly
+    } else if asked & PAGE_GRAPHICS_RW_MASK != 0 || asked & (PAGE_GRAPHICS_NOACCESS | PAGE_GRAPHICS_RO_MASK) == 0 {
+        // GPU writable, or no GPU bits at all: nothing read only stays noted.
+        GpuProtection::Clear
+    } else {
+        GpuProtection::Keep
+    }
+}
+
+/// What the GPU may do with `[at, at + size)`, as the title asked.
+fn note_gpu_protection(at: usize, size: usize, asked: u32) {
+    let Some((at, size)) = page_aligned_range(at, size) else {
+        return;
+    };
+    match classify_gpu_protection(asked) {
+        GpuProtection::ReadOnly => victory_gpu::title_memory_gpu_readonly(at, size),
+        GpuProtection::Clear => victory_gpu::title_memory_gpu_writable(at, size),
+        GpuProtection::Keep => {}
+    }
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -3189,7 +3266,16 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         victory_gpu::title_memory_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let ok = unsafe { VirtualFree(address, size, kind) };
+    // Placeholders joined again: what was noted of their parts' GPU
+    // protection goes (`VICTORY_GPU_RO_SKIP`).
+    if ok != 0
+        && kind & MEM_COALESCE_PLACEHOLDERS != 0
+        && let Some((page_at, page_size)) = page_aligned_range(address as usize, size)
+    {
+        victory_gpu::title_memory_gpu_writable(page_at, page_size);
+    }
+    ok
 }
 
 pub(crate) fn module() -> HleModule {
@@ -3219,6 +3305,18 @@ pub(crate) fn module() -> HleModule {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
+
+    /// (`VICTORY_GPU_RO_SKIP`) Read only for the GPU only without a writable
+    /// bit; GPU "no access" alone, as on empty placeholders, changes nothing.
+    #[test]
+    fn gpu_protection_is_read_only_only_without_a_writable_bit() {
+        assert_eq!(classify_gpu_protection(PAGE_READWRITE | PAGE_GRAPHICS_READONLY), GpuProtection::ReadOnly);
+        assert_eq!(classify_gpu_protection(PAGE_READWRITE | PAGE_GRAPHICS_EXECUTE_READ), GpuProtection::ReadOnly);
+        assert_eq!(classify_gpu_protection(PAGE_READWRITE | PAGE_GRAPHICS_READWRITE), GpuProtection::Clear);
+        assert_eq!(classify_gpu_protection(PAGE_READWRITE | PAGE_GRAPHICS_EXECUTE_READWRITE), GpuProtection::Clear);
+        assert_eq!(classify_gpu_protection(PAGE_READWRITE), GpuProtection::Clear);
+        assert_eq!(classify_gpu_protection(PAGE_NOACCESS | PAGE_GRAPHICS_NOACCESS), GpuProtection::Keep);
+    }
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.

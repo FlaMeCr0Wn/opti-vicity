@@ -248,10 +248,10 @@ fn places_check(dir: &Path) -> Result<()> {
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     match known::check_places(dir) {
-        // No place the same: there was no runs' library, and this process
-        // stored the probes the runs check against (`places::check_prepared`).
+        // No place the same: there was no runs' library, or none with this
+        // list's probes, and this process stored the probes the runs check against (`places::check_prepared`).
         Ok((0, new, list)) => println!(
-            "places same 0 new {new} list {list}: no runs' library yet, Prepare stored {new} probe pipelines for the runs to check against; pipelines with static samplers go into the pack"
+            "places same 0 new {new} list {list}: no runs' library with this list's probes yet, Prepare stored {new} probe pipelines for the runs to check against; pipelines with static samplers go into the pack"
         ),
         Ok((same, new, list)) => {
             println!("places same {same} new {new} list {list}: pipelines with static samplers go into the pack")

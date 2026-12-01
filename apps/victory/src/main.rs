@@ -33,6 +33,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print what a Prepare made ahead is good for: the shader translator
+    /// and how pipelines are made (the launcher keys its marks on it).
+    PrepareKey,
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -196,6 +199,10 @@ fn main() -> Result<()> {
             missing,
         } => census::run(paths, strict, missing),
         Command::LibExports { lib, list } => inspect::lib_exports(&lib, list),
+        Command::PrepareKey => {
+            println!("{}", victory_hle::PREPARE_KEY);
+            Ok(())
+        }
         Command::ShaderInfo {
             paths,
             verbose,

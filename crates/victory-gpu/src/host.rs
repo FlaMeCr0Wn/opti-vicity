@@ -740,8 +740,9 @@ fn card_clock_watch(clock: &'static CardClock) {
 }
 
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
-/// frame's time.
-fn card_clock_line(frames: f64, ms: f64) {
+/// frame's time; returned (idle, idle behind us, stood waiting) for the
+/// overlay's detailed style.
+fn card_clock_line(frames: f64, ms: f64) -> [f64; 3] {
     let [idle, behind, stood] = [0, 1, 2].map(|i| CARD_CLOCK_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -749,6 +750,7 @@ fn card_clock_line(frames: f64, ms: f64) {
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms",
         if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 }
     );
+    [idle, behind, stood]
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes) and texture
@@ -2549,6 +2551,10 @@ struct Deferred {
     uploads: Vec<ID3D12Resource>,
     /// Standalone upload footprints kept through this list's fence (movie planes).
     plane_uploads: Vec<(Chunk, u64)>,
+    /// Title textures whose upload the list's prelude records if the check at
+    /// submission finds it due (`crate::texture::prelude_uploads`; none
+    /// without it).
+    prelude_uploads: Vec<std::sync::Arc<crate::texture::PreludeUpload>>,
     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
     upload_bytes: u64,
     /// Host objects the list's commands name (pipelines, root signatures,
@@ -4010,6 +4016,7 @@ impl RelayBack {
         land::spent(land::stat::BACK, merging);
         for ((_, from, to), written) in self.work.iter().zip(written) {
             copy_back(1, written);
+            crate::memclass::add(crate::memclass::FETCHED, *from, written as usize);
             #[cfg(feature = "diagnostics")]
             crate::copystat::compared(*from, to - from, written as usize);
             let _ = (from, to);
@@ -4369,6 +4376,7 @@ fn hand_back(back: &[Declared]) {
         for ((shadow, from, to), found) in work.iter().zip(found) {
             let written = shadow.copy_back_with(*from, to - from, Some(found));
             copy_back(1, written as u64);
+            crate::memclass::add(crate::memclass::FETCHED, *from, written);
             #[cfg(feature = "diagnostics")]
             crate::copystat::compared(*from, to - from, written);
         }
@@ -4401,6 +4409,7 @@ fn hand_back(back: &[Declared]) {
         for (from, to) in spans {
             let written = shadow.copy_back(from, to - from);
             copy_back(1, written as u64);
+            crate::memclass::add(crate::memclass::FETCHED, from, written);
             #[cfg(feature = "diagnostics")]
             crate::copystat::compared(from, to - from, written);
         }
@@ -6001,9 +6010,14 @@ impl Host {
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
         // Or the reads are done on the card, behind the flights.
-        // With `VICTORY_HEAP_SYNC_FIRST=1`: begin the heaps' records round now,
-        // beside planning card steps and waiting for flights.
-        let first_heaps = (late && heap_sync_first()).then(crate::descriptor::begin_sync_heaps);
+        // With `VICTORY_HEAP_SYNC_AT_SUBMIT=1`: the round of the heaps' records
+        // asked for when the title submitted these lists, if that is known
+        // (`crate::heap_marks`; 0: not, and always without the switch).
+        // (Ported from Skunk, GPL-3.0-or-later: `VICTORY_HEAP_SYNC_AT_SUBMIT`.)
+        let heaps_mark = if late { crate::heap_marks::needed() } else { 0 };
+        // Else with `VICTORY_HEAP_SYNC_FIRST=1`: begin the heaps' records round
+        // now, beside planning card steps and waiting for flights.
+        let first_heaps = (late && heaps_mark == 0 && heap_sync_first()).then(crate::descriptor::begin_sync_heaps);
         // (Coder W, `VICTORY_FILL_FROM_PLACED`) Fills that read a copy at its place read its source.
         if late && place::fill_from_placed() != 0 {
             let written = line().written.clone();
@@ -6041,14 +6055,20 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         ahead.part(13);
         // Descriptors the title copied into placed heaps directly, before
-        // command lists that index those slots are submitted.
+        // command lists that index those slots are submitted. With a mark
+        // (`crate::heap_marks`): that round, unless the submission waited for
+        // flights, whose landings came after it.
         let heaps_synced = match first_heaps {
             Some(first) if !waited_for_flights => first,
             first => {
                 if let Some(first) = first {
                     std::mem::forget(first);
                 }
-                crate::descriptor::begin_sync_heaps()
+                if heaps_mark != 0 && !waited_for_flights {
+                    crate::descriptor::begin_sync_heaps_after(heaps_mark)
+                } else {
+                    crate::descriptor::begin_sync_heaps()
+                }
             }
         };
         // That list runs first, and is one of the submission's from here on.
@@ -6086,6 +6106,12 @@ impl Host {
         }
         let behind = late && flying();
         stage.next("submit: gathering what to ask about");
+        // With `VICTORY_PASSES_HOT`: the helpers of passes over several
+        // threads awake from here to the end, so this submission's passes
+        // find them so and the waking overlaps the asking below
+        // (`crate::shadow::passes_hot_us`; nothing without it). (Ported from
+        // Skunk, GPL-3.0-or-later: `VICTORY_PASSES_HOT`.)
+        let _hot = crate::shadow::hot();
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
@@ -6169,7 +6195,9 @@ impl Host {
         for list in runs {
             list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
-            if let Some(prelude) = list.prelude() {
+            // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
+            let uploads = if crate::texture::prelude_uploads() { list.prelude_uploads(&mut batch) } else { Vec::new() };
+            if let Some(prelude) = list.prelude(&uploads) {
                 lists.push(Some(prelude));
             }
             lists.push(list.list.cast().ok());
@@ -6225,7 +6253,13 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         split.part(4);
         stage.next("submit: waiting for the heaps' records");
-        drop(heaps_synced);
+        if crate::heap_marks::on() {
+            let heaps_began = std::time::Instant::now();
+            drop(heaps_synced);
+            crate::heap_marks::heaps_waited(heaps_began.elapsed().as_nanos() as u64);
+        } else {
+            drop(heaps_synced);
+        }
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
         crate::descriptor::make_waiting();
@@ -6806,6 +6840,10 @@ impl HostList {
 
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
+        // Occlusion queries left open end here (`VICTORY_OCCLUSION=host`;
+        // nothing otherwise). (Ported from Skunk, GPL-3.0-or-later:
+        // `VICTORY_OCCLUSION`.)
+        crate::occlusion::closing(self);
         self.twins_to_depth();
         self.textures_back();
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -7214,8 +7252,11 @@ impl HostList {
     /// its real state to the one the list starts with; the textures' real
     /// states become those the list ends with. For depth textures with a
     /// colour twin it first copies the side the list uses as it finds it
-    /// from the other, if a list submitted earlier left it behind.
-    fn prelude(&self) -> Option<ID3D12CommandList> {
+    /// from the other, if a list submitted earlier left it behind. Title
+    /// textures whose upload is decided at submission (`uploads`,
+    /// `crate::texture::prelude_uploads`; none without it) are copied into
+    /// their host copies here, right before the list runs.
+    fn prelude(&self, uploads: &[(std::sync::Arc<crate::texture::PreludeUpload>, bool)]) -> Option<ID3D12CommandList> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -7270,13 +7311,46 @@ impl HostList {
                 }
             }
         }
+        // (`VICTORY_PRELUDE_UPLOADS`, ported from Skunk, GPL-3.0-or-later)
+        // The uploads decided at submission: each host copy to the copy
+        // destination state, and from there to the state the list starts
+        // with (back to its real state if the list does not use it).
+        let mut aliasing = Vec::new();
+        for (upload, first_upload) in uploads {
+            let copy = &upload.copy;
+            let key = std::sync::Arc::as_ptr(copy) as usize;
+            // A texture cut from a block may lie where another did: what the
+            // card holds of that one is done with before the first upload
+            // into this one.
+            if crate::pool::on() && *first_upload {
+                aliasing.push(D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                            pResourceBefore: std::mem::ManuallyDrop::new(None),
+                            // SAFETY: a borrowed pointer the barrier never releases.
+                            pResourceAfter: unsafe { std::mem::transmute_copy(&copy.texture) },
+                        }),
+                    },
+                });
+            }
+            let real = copying.get(&key).copied().unwrap_or_else(|| copy.state.load(Ordering::Relaxed));
+            if real != COPY_DEST {
+                to_copy.push(transition(&copy.texture, host_state(real), host_state(COPY_DEST)));
+                if !states.contains_key(&key) {
+                    barriers.push(transition(&copy.texture, host_state(COPY_DEST), host_state(real)));
+                }
+            }
+            copying.insert(key, COPY_DEST);
+        }
         barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
             let real = copy.state.swap(*last, Ordering::Relaxed);
             let real = copying.get(key).copied().unwrap_or(real);
             (real != *first)
                 .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
         }));
-        if barriers.is_empty() && syncs.is_empty() {
+        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
         let Some((allocator, list)) = self
@@ -7290,11 +7364,17 @@ impl HostList {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
+                if !aliasing.is_empty() {
+                    list.ResourceBarrier(&aliasing);
+                }
                 if !to_copy.is_empty() {
                     list.ResourceBarrier(&to_copy);
                 }
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
+                }
+                for (upload, _) in uploads {
+                    upload.record(list);
                 }
                 if !barriers.is_empty() {
                     list.ResourceBarrier(&barriers);
@@ -7917,6 +7997,33 @@ impl HostList {
         self.deferred().copies.push(Step::Texture(staging));
     }
 
+    /// [`HostList::defer_texture`] of a texture whose upload the list's
+    /// prelude records if the check finds it due
+    /// (`crate::texture::prelude_uploads`; [`HostList::prelude_uploads`]).
+    /// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_PRELUDE_UPLOADS`.)
+    pub(crate) fn defer_prelude_upload(&self, upload: crate::texture::PreludeUpload) {
+        let mut deferred = self.deferred();
+        deferred.copies.push(Step::Texture(upload.staging()));
+        deferred.prelude_uploads.push(std::sync::Arc::new(upload));
+    }
+
+    /// At submission, after the list's steps: the textures whose upload its
+    /// prelude records, each with whether it is the first upload into its
+    /// host copy. Their staging buffers are refreshed first (those the
+    /// submission's steps left pending). Nothing (and nothing done) without
+    /// `VICTORY_PRELUDE_UPLOADS`.
+    fn prelude_uploads(&self, batch: &mut Batch) -> Vec<(std::sync::Arc<crate::texture::PreludeUpload>, bool)> {
+        let waiting = self.deferred().prelude_uploads.clone();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        batch.refresh_textures();
+        waiting
+            .into_iter()
+            .filter_map(|upload| upload.finish_refresh().map(|first| (upload, first)))
+            .collect()
+    }
+
     /// A copy source owned exclusively by this list until reset after its
     /// last execution. A different list can prepare its movie plane concurrently.
     pub(crate) fn plane_upload(
@@ -7960,6 +8067,11 @@ impl HostList {
                     }
                     batch.fill();
                     batch.title_written_at(dst, len);
+                    // Into a heap's records: the rounds asked for earlier
+                    // did not see it (`crate::heap_marks`).
+                    if crate::heap_marks::on() && crate::descriptor::in_shader_heap(dst, len) {
+                        crate::heap_marks::prep_wrote();
+                    }
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
                     // With the submission's one asking: the journal learns it.
                     crate::watch::wrote(dst, len);
@@ -7986,6 +8098,9 @@ impl HostList {
                 }
                 Step::Placed(p) => {
                     let started = std::time::Instant::now();
+                    if crate::heap_marks::on() && crate::descriptor::in_shader_heap(p.dst, p.len) {
+                        crate::heap_marks::prep_wrote();
+                    }
                     let free = !touches(air, p.src, p.src + p.len) && !touches(air, p.dst, p.dst + p.len);
                     batch.fill();
                     if free {
@@ -8011,6 +8126,10 @@ impl HostList {
                     let started = std::time::Instant::now();
                     if matches!(step, Step::Run(_)) {
                         batch.title_written();
+                        // (It may write anywhere, a heap's records too.)
+                        if crate::heap_marks::on() {
+                            crate::heap_marks::prep_wrote();
+                        }
                     }
                     let _step = crate::timeline::span("a step of ours");
                     work();
@@ -9960,6 +10079,10 @@ struct Meter {
     logged: std::time::Instant,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    /// The last frame's present (the overlay's frame-time graph) and what
+    /// [`worked`] said at the last line (its submitting-thread bar).
+    last: std::time::Instant,
+    worked: u64,
 }
 
 /// (C3, from another-victory-fork f36a0fc) `VICTORY_METER_THREAD=1`, default
@@ -10010,6 +10133,8 @@ impl Meter {
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
+            last: now,
+            worked: worked(),
         }
     }
 
@@ -10030,12 +10155,18 @@ impl Meter {
         {
             self.copy_stats_frames += 1;
         }
-        let elapsed = self.since.elapsed();
+        let now = std::time::Instant::now();
+        // The overlay's frame-time graph: one relaxed add and one store.
+        crate::overlay::note_frame_time((now - self.last).as_secs_f32() * 1000.0);
+        self.last = now;
+        let elapsed = now - self.since;
         if elapsed < std::time::Duration::from_secs(1) {
             return;
         }
         let drawn = crate::draw::drawn();
         let frames = f64::from(self.frames);
+        crate::dropwhy::frames(self.frames);
+        crate::memclass::frames(self.frames);
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
@@ -10063,11 +10194,12 @@ impl Meter {
         );
         crate::shadow::exact_line(frames);
         crate::descriptor::sync_line(frames);
+        crate::heap_marks::line(frames);
         late_line(frames);
         lands_line(frames);
         crate::queue::behind_line(frames);
         crate::streamline::line(frames);
-        card_clock_line(frames, ms);
+        let [card_idle, _, card_stood] = card_clock_line(frames, ms);
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
         #[cfg(feature = "diagnostics")]
@@ -10108,6 +10240,12 @@ impl Meter {
         {
             let [passes, pieces, compares] = [0, 1, 2].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
             let wc_left = crate::shadow::WC_LEFT.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+            let ro_left = crate::shadow::GPU_RO_LEFT.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+            if ro_left > 0.0 {
+                tracing::info!(
+                    "{ro_left:.1} MB per frame of views' ranges left out as GPU-read-only title memory (VICTORY_GPU_RO_SKIP=1)"
+                );
+            }
             if passes + compares + wc_left > 0.0 {
                 tracing::info!(
                     "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
@@ -10159,6 +10297,23 @@ impl Meter {
         let planes = crate::resource::PLANES[0].swap(0, Ordering::Relaxed) as f64 / frames;
         // Copies in the card's memory (`crate::shadow::cards`).
         let card = crate::shadow::card_stats();
+        // The overlay's detailed style: this second's figures per frame, read by its own thread.
+        let worked_now = worked();
+        crate::overlay::set_second(&crate::overlay::Second {
+            submit_ms: worked_now.saturating_sub(self.worked) as f64 / 1000.0 / frames,
+            prepare_ms: cpu,
+            wait_ms: card_stood,
+            card_ms: (ms - card_idle.min(ms)).max(0.0),
+            copy_ms,
+            copy_mb,
+            texture_ms,
+            texture_mb,
+            back_ms,
+            back_mb,
+            up_mb: card[0] as f64 / 1e6 / frames,
+            dropped,
+        });
+        self.worked = worked_now;
         #[cfg(feature = "diagnostics")]
         let slow = crate::watch::slow_asks();
         // Over the same frames as the counts above.
@@ -10166,6 +10321,8 @@ impl Meter {
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
+            crate::dropwhy::log();
+            crate::memclass::log();
             #[cfg(feature = "diagnostics")]
             let copy_stats_frames = std::mem::take(&mut self.copy_stats_frames) as f64;
             // (C3, `VICTORY_METER_THREAD`, from another-victory-fork f36a0fc)
@@ -10210,6 +10367,34 @@ impl Meter {
                     if crate::residency::pressured() { "on" } else { "off" },
                     u8::from(std::env::var_os("VICTORY_MAPPED_CHECK").is_some_and(|v| v == "1"))
                 );
+                // (Ported from Skunk, GPL-3.0-or-later) The texture-streaming
+                // switches' counts, only with one of them on.
+                if crate::draw::texspk_pass_on()
+                    || !crate::descriptor::host::queue_host_textures()
+                    || crate::descriptor::host::show_new_later()
+                    || crate::descriptor::host::tabled_reread()
+                    || crate::texture::prelude_uploads()
+                {
+                    tracing::info!(
+                        "texture streaming switches, since the start: {} runs of the pass over textures picked by index cut by \
+                         the frame's cap (VICTORY_TEXSPK_PASS_MS={}); {} records of textures the host writes left out of the \
+                         queue (VICTORY_QUEUE_HOST_TEXTURES={}); {} slots of textures made while lists sent before them ran, \
+                         shown once those had run (VICTORY_SHOW_NEW_LATER={}); {} slots taken out by a table read after the \
+                         first of their frame (VICTORY_TABLED_REREAD={}); {} uploads recorded on lists' preludes at \
+                         submission, {} left out as the host copy held the bytes (VICTORY_PRELUDE_UPLOADS={})",
+                        crate::draw::TEXSPK_CUT.load(Ordering::Relaxed),
+                        std::env::var("VICTORY_TEXSPK_PASS_MS").unwrap_or_else(|_| "unset".into()),
+                        crate::descriptor::host::HOST_TEXTURES_LEFT_OUT.load(Ordering::Relaxed),
+                        u8::from(crate::descriptor::host::queue_host_textures()),
+                        crate::descriptor::host::NEW_LATER.load(Ordering::Relaxed),
+                        u8::from(crate::descriptor::host::show_new_later()),
+                        crate::descriptor::host::TABLED_WRITES[2].load(Ordering::Relaxed),
+                        u8::from(crate::descriptor::host::tabled_reread()),
+                        crate::texture::PRELUDE_UPLOADED[0].load(Ordering::Relaxed),
+                        crate::texture::PRELUDE_UPLOADED[1].load(Ordering::Relaxed),
+                        u8::from(crate::texture::prelude_uploads()),
+                    );
+                }
                 tracing::info!(
                     "since the start: {} copies of a card-written texture into its aliased view after the list had uploaded that view                      from title memory (fxceless 19a45d1; skipped before); {} pipelines made again for the render target formats bound                      at their draw (VICTORY_TARGET_VARIANTS=0: off); {} views moved to their first level with memory kept the title's                      minimum level (ResourceMinLODClamp)",
                     crate::texture::ALIAS_AFTER_UPLOAD.load(Ordering::Relaxed),

@@ -59,7 +59,28 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     )
 }
 extern "system" fn release(this: This) -> u32 {
-    object::release_boxed::<Heap>(this)
+    let left = object::release_boxed::<Heap>(this);
+    // Its host heap and bookkeeping go with it (`VICTORY_OCCLUSION=host`;
+    // nothing otherwise).
+    #[cfg(windows)]
+    if left == 0 {
+        crate::occlusion::forget(this as usize);
+    }
+    left
+}
+
+/// How many queries `this`, a heap of ours, holds, if it is an occlusion
+/// heap (`D3D12_QUERY_HEAP_TYPE_OCCLUSION`, 0, as on the host): what
+/// `crate::occlusion` makes its host heap of.
+/// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+#[cfg(windows)]
+pub(crate) fn occlusion_count(this: This) -> Option<u32> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: the title passes one of our heaps, alive while it names it.
+    let desc = unsafe { (*this.cast::<Heap>()).desc };
+    (desc.kind == 0 && desc.count > 0).then_some(desc.count)
 }
 
 /// IUnknown 3, object 4, device child 1.

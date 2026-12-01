@@ -29,6 +29,8 @@ pub mod runtime;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use victory_gpu::console;
+/// What a Prepare made ahead is good for (`victory prepare-key`).
+pub use victory_gpu::PREPARE_KEY;
 /// DLSS and DLSS frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN=dlss`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;

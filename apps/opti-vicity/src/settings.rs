@@ -28,8 +28,10 @@ pub struct Config {
     pub game: Option<PathBuf>,
     pub series_x: bool,
     pub overlay: bool,
-    /// The overlay's look: "panel" (the box at the top-left) or "bar" (one line
-    /// across the top, the frame rate large at its left; `VICTORY_OVERLAY_STYLE=bar`).
+    /// The overlay's look: "panel" (the box at the top-left), "bar" (one line
+    /// across the top, the frame rate large at its left; `VICTORY_OVERLAY_STYLE=bar`)
+    /// or "detailed" (the box with what the frame costs; `=detailed`). Picked in
+    /// the game's F1 menu, which writes it here.
     pub overlay_style: String,
     /// An 8 GB card: the top texture level is dropped (`VICTORY_TEXTURE_MIP_DROP=1`).
     pub small_card: bool,
@@ -178,7 +180,12 @@ pub fn game_folder(path: &Path) -> Option<PathBuf> {
 }
 
 /// What the cache says about this engine build: shaders and pipelines made
-/// ahead for it. Changes with the engine file.
+/// ahead for it. The engine's own key for that (`victory prepare-key`: the
+/// shader translator and how pipelines are made), so a build that changes
+/// neither (the overlay, a counter, a fix elsewhere) keeps the first-load
+/// session and the Prepare already done. Each build of the engine used to run
+/// both again, because the mark was the file's size and date. An engine too
+/// old to answer is marked by its size and date, as before.
 pub fn engine_stamp(engine: &Path) -> String {
     let meta = std::fs::metadata(engine).ok();
     let len = meta.as_ref().map_or(0, |m| m.len());
@@ -186,7 +193,49 @@ pub fn engine_stamp(engine: &Path) -> String {
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    format!("{len}:{modified}:{PREPARED_FOR}")
+    match prepare_key(engine, len, modified) {
+        Some(key) => format!("key:{key}:{PREPARED_FOR}"),
+        None => format!("{len}:{modified}:{PREPARED_FOR}"),
+    }
+}
+
+/// The engine's `prepare-key`, asked once per engine file (by its path, size
+/// and date) while the launcher runs.
+fn prepare_key(engine: &Path, len: u64, modified: u128) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static ASKED: Mutex<Option<HashMap<(PathBuf, u64, u128), Option<String>>>> = Mutex::new(None);
+    let at = (engine.to_path_buf(), len, modified);
+    if let Some(known) = ASKED.lock().ok()?.get_or_insert_with(HashMap::new).get(&at) {
+        return known.clone();
+    }
+    let key = ask_prepare_key(engine);
+    if let Ok(mut asked) = ASKED.lock() {
+        asked.get_or_insert_with(HashMap::new).insert(at, key.clone());
+    }
+    key
+}
+
+fn ask_prepare_key(engine: &Path) -> Option<String> {
+    if !engine.is_file() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new(engine);
+    cmd.arg("prepare-key").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    parse_prepare_key(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The key in the engine's answer: its last line, 32 hex digits.
+fn parse_prepare_key(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    (line.len() == 32 && line.bytes().all(|b| b.is_ascii_hexdigit())).then(|| line.to_ascii_lowercase())
 }
 
 /// Settings that change the translations (and so the pipelines): a new value
@@ -355,12 +404,28 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_PLACED_NORMAL", "1"),
         ("VICTORY_OWNERLESS_VIEWS", "1048576"),
         ("VICTORY_PLACED_READS", "1"),
+        // Texture streaming, as tested 2026-12-01 (same route, 20 min, 32 GB, RTX 3080 Ti):
+        // what the cuts show while textures arrive (from Skunk), and slots waiting for their
+        // memory looked at every second instead of every 256 frames (from ReVIctory). Slots
+        // waiting: median ~2,700 -> 216; fps in play 15.0 -> 18.4; frames over 100 ms 30 -> 9
+        // a minute.
+        ("VICTORY_TEXTURE_LANDED", "1"),
+        ("VICTORY_TEXTURE_MINLOD", "1"),
+        ("VICTORY_PARTIAL_RECHECK_FRAMES", "8"),
+        ("VICTORY_TEXTURE_LOOK_MS", "1000"),
+        // Views leave GPU-read-only title memory out of what shaders write (from SandBar, +16%
+        // fps there). On here for testers on other cards: no clear gain on this PC, where the
+        // wait it removes was already rare, and no loss at the same memory use.
+        ("VICTORY_GPU_RO_SKIP", "1"),
     ];
     set.extend(fixed.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-    set.push((
-        "VICTORY_POOL_DISCARD".into(),
-        if pool_discard(crate::ram::sample().total) { "1" } else { "0" }.into(),
-    ));
+    let total = crate::ram::sample().total;
+    set.push(("VICTORY_POOL_DISCARD".into(), if pool_discard(total) { "1" } else { "0" }.into()));
+    // The soft RAM caps on texture uploads (64/128 MiB a frame under pressure) kept textures
+    // late on 32 GB; below 24 GB they stay, as the discard does. The critical cap stays always.
+    if !pool_discard(total) {
+        set.push(("VICTORY_TEXTURE_RAM_CAPS".into(), "0".into()));
+    }
     set.push((
         "VICTORY_TEXTURE_MIP_DROP".into(),
         if cfg.small_card { "1" } else { "0" }.into(),
@@ -369,8 +434,8 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     if !cfg.overlay {
         set.push(("VICTORY_OVERLAY".into(), "0".into()));
     }
-    if cfg.overlay_style == "bar" {
-        set.push(("VICTORY_OVERLAY_STYLE".into(), "bar".into()));
+    if matches!(cfg.overlay_style.as_str(), "bar" | "detailed") {
+        set.push(("VICTORY_OVERLAY_STYLE".into(), cfg.overlay_style.clone()));
     }
     set.extend(upscaling(cfg));
     // The F1 menu writes its choices into the launcher's settings, and "save
@@ -575,7 +640,7 @@ fn pool_discard(total: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_test_environment, pickable, pool_discard};
+    use super::{parse_prepare_key, parse_test_environment, pickable, pool_discard};
 
     #[test]
     fn only_what_is_fetched_can_be_picked() {
@@ -604,6 +669,15 @@ mod tests {
         assert!(!pool_discard(31_900 << 20));
         assert!(!pool_discard(64 * GIB));
         assert!(pool_discard(0));
+    }
+
+    #[test]
+    fn prepare_key_is_the_last_line_of_32_hex_digits() {
+        let key = "0123456789abcdef0123456789ABCDEF";
+        assert_eq!(parse_prepare_key(&format!("a log line\n{key}\n")).as_deref(), Some(key.to_ascii_lowercase().as_str()));
+        assert_eq!(parse_prepare_key("error: unrecognized subcommand"), None);
+        assert_eq!(parse_prepare_key(""), None);
+        assert_eq!(parse_prepare_key("0123"), None);
     }
 
     #[test]

@@ -1180,7 +1180,54 @@ pub fn check_prepared(dir: &Path) -> Result<(usize, usize, String), String> {
         .and_then(Option::as_ref)
         .ok_or("no places held (no list, or VICTORY_LIBRARY_STATIC_SAMPLERS set)")?;
     let runs = super::library::open_runs_library(dir).ok_or("the runs' pipeline library could not be read")?;
-    places.check_runs(&host.device, &runs)
+    match places.check_runs(&host.device, &runs) {
+        // A runs' library with no probe of this list: on a new install the
+        // first-load session ran before the list was written (its places
+        // were an empty list's), so its library holds nothing to check
+        // against. Left so, the pack held no pipeline with static samplers
+        // and the first game after Prepare compiled them all (some 1,200
+        // in a 7-minute run). Its few pipelines are in the pack as well (Prepare
+        // makes every known one), so an empty library with the probes is
+        // written in its place, as when there is none.
+        Err(Refused::NoneToCompare(new)) => {
+            drop(runs);
+            let seed = super::library::empty_runs_library(dir)
+                .ok_or("an empty library in place of the runs' could not be made")?;
+            tracing::info!(
+                new,
+                "static sampler places: the runs' library holds no probe of this list (a first-load session before the list); Prepare writes one with the probes in its place"
+            );
+            places
+                .check_runs(&host.device, &super::library::RunsLibrary::Empty(seed))
+                .map_err(|e| e.to_string())
+        }
+        other => other.map_err(|e| e.to_string()),
+    }
+}
+
+/// Why [`Places::check_runs`] did not take a `warm` process's places.
+#[derive(Debug)]
+enum Refused {
+    /// The runs' library holds no probe of this list (every place new,
+    /// none the same nor differing): nothing to compare with.
+    NoneToCompare(usize),
+    /// Anything else.
+    Other(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::NoneToCompare(new) => write!(f, "no place to compare with the runs' ({new} new)"),
+            Refused::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Refused::Other(why)
+    }
 }
 
 impl Places {
@@ -1197,7 +1244,7 @@ impl Places {
         &self,
         device: &ID3D12Device,
         runs: &super::library::RunsLibrary,
-    ) -> Result<(usize, usize, String), String> {
+    ) -> Result<(usize, usize, String), Refused> {
         use super::library::RunsLibrary;
         let (library, seed) = match runs {
             RunsLibrary::Kept(library) => (library, None),
@@ -1205,15 +1252,15 @@ impl Places {
         };
         let checked = self.check(device, library).map_err(|e| e.to_string())?;
         if let Some(first) = checked.differ.first() {
-            return Err(format!("{} places differ from the runs' (first {first})", checked.differ.len()));
+            return Err(format!("{} places differ from the runs' (first {first})", checked.differ.len()).into());
         }
         if let Some(seed) = seed {
             if checked.new == 0 {
-                return Err("no runs' library yet, and no probe pipeline was made".into());
+                return Err("no runs' library yet, and no probe pipeline was made".to_owned().into());
             }
             let bytes = seed
                 .write()
-                .map_err(|e| format!("no runs' library yet, and the probe pipelines could not be written: {e}"))?;
+                .map_err(|e| Refused::from(format!("no runs' library yet, and the probe pipelines could not be written: {e}")))?;
             tracing::info!(
                 bytes,
                 "static sampler places: no runs' library yet; Prepare stored {} probe pipelines for the runs to check against ({})",
@@ -1223,7 +1270,7 @@ impl Places {
             return Ok((0, checked.new, self.list.id.clone()));
         }
         if checked.same == 0 {
-            return Err(format!("no place to compare with the runs' ({} new)", checked.new));
+            return Err(Refused::NoneToCompare(checked.new));
         }
         Ok((checked.same, checked.new, self.list.id.clone()))
     }

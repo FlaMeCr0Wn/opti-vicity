@@ -2,7 +2,11 @@
 //! `UpdateLayeredWindow`) in a click-through, topmost tool window at the game window's client-area
 //! top-left, on a thread of its own, refreshed twice a second. `VICTORY_OVERLAY=0`: hidden at the
 //! start. F10 changes it while one of this process's windows is in front: the picked style,
-//! then the other (box or bar), then hidden. The same thread
+//! then the others (box, bar, detailed, in that order round), then hidden. The detailed style
+//! ([`render_detailed`]) is the box with what the frame costs: the frame times as a graph, the
+//! submitting thread's and the card's share of a frame, the texture queue, the copies, the draws
+//! dropped and why; its layout is after Skunk's telemetry panel (Skunk, `host/ui/hud_view.rs`),
+//! GPL-3.0-or-later, drawn our way. The same thread
 //! draws the F1 options menu (`crate::menu`) in a window of its own, centred on the game's, and in
 //! the first-load session (`VICTORY_PRIME=1`, `crate::prime`) a banner at the top of the game's
 //! until the world is drawn, then an opaque black window over its whole client area with the
@@ -14,11 +18,11 @@
 //! Ported from Neptune by Dolberth (Dolberthi/neptune-dolberth-nvidia-8gb; the overlay is
 //! zm0kie's), GPL-3.0-or-later, without its F12 screenshots.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
 };
 use windows_sys::Win32::Foundation::{FILETIME, HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -35,41 +39,58 @@ use crate::pixels::{Bitmap, short_cpu, short_gpu};
 static FPS_X100: AtomicU64 = AtomicU64::new(0);
 static MS_X100: AtomicU64 = AtomicU64::new(0);
 static VISIBLE: AtomicBool = AtomicBool::new(true);
-/// The panel drawn as one line across the top ([`render_bar`]) instead of the box.
-static BAR: AtomicBool = AtomicBool::new(false);
+/// The styles: the box ([`render`]), one line across the top ([`render_bar`]), the box with
+/// what the frame costs ([`render_detailed`]).
+const BOX: u8 = 0;
+const BAR: u8 = 1;
+const DETAILED: u8 = 2;
+const STYLES: u8 = 3;
+/// The style drawn now.
+static STYLE: AtomicU8 = AtomicU8::new(BOX);
 /// The style picked in the options (`VICTORY_OVERLAY_STYLE`, the F1 menu): F10 shows it
-/// first, then the other, then hides the panel ([`f10_next`]).
-static PICKED_BAR: AtomicBool = AtomicBool::new(false);
+/// first, then the others, then hides the panel ([`f10_next`]).
+static PICKED: AtomicU8 = AtomicU8::new(BOX);
+
+/// The style named by a setting's value: "bar", "detailed", else the box ("panel").
+pub(crate) fn style_of(value: &str) -> u8 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "bar" => BAR,
+        "detailed" => DETAILED,
+        _ => BOX,
+    }
+}
 
 /// `VICTORY_OVERLAY=0`: the panel hidden at the start (F10 and the F1 menu show it).
-/// `VICTORY_OVERLAY_STYLE=bar`: drawn as the bar at the top. The first-load session
-/// (`VICTORY_PRIME=1`) shows its black screen instead, and F10 and F1 do nothing then.
+/// `VICTORY_OVERLAY_STYLE=bar`: drawn as the bar at the top; `=detailed`: the detailed box.
+/// The first-load session (`VICTORY_PRIME=1`) shows its black screen instead, and F10 and F1
+/// do nothing then.
 fn visible_at_start() {
     if std::env::var_os("VICTORY_OVERLAY").is_some_and(|v| v == "0") || crate::prime::on() {
         VISIBLE.store(false, Ordering::Relaxed);
     }
-    if std::env::var_os("VICTORY_OVERLAY_STYLE").is_some_and(|v| v == "bar") {
-        BAR.store(true, Ordering::Relaxed);
-        PICKED_BAR.store(true, Ordering::Relaxed);
+    if let Ok(value) = std::env::var("VICTORY_OVERLAY_STYLE") {
+        set_style(style_of(&value));
     }
 }
 
-/// Draws the panel as the bar at the top or as the box (the F1 menu).
-pub(crate) fn set_bar(on: bool) {
-    BAR.store(on, Ordering::Relaxed);
-    PICKED_BAR.store(on, Ordering::Relaxed);
+/// Draws the panel in style `style` ([`style_of`]; the F1 menu).
+pub(crate) fn set_style(style: u8) {
+    let style = style.min(STYLES - 1);
+    STYLE.store(style, Ordering::Relaxed);
+    PICKED.store(style, Ordering::Relaxed);
 }
 
-/// What F10 does to the panel, as (shown, bar), from the panel as it is and the style picked
-/// in the options: hidden, it shows in the picked style; in the picked style, it changes to
-/// the other; in the other, it hides (and the next press starts from the picked one again).
-fn f10_next(shown: bool, bar: bool, picked_bar: bool) -> (bool, bool) {
+/// What F10 does to the panel, as (shown, style), from the panel as it is and the style picked
+/// in the options: hidden, it shows in the picked style; shown, it changes to the next style,
+/// round, and hides when that would be the picked one again (the next press starts from it).
+fn f10_next(shown: bool, style: u8, picked: u8) -> (bool, u8) {
+    let next = (style + 1) % STYLES;
     if !shown {
-        (true, picked_bar)
-    } else if bar == picked_bar {
-        (true, !picked_bar)
+        (true, picked)
+    } else if next == picked {
+        (false, picked)
     } else {
-        (false, picked_bar)
+        (true, next)
     }
 }
 
@@ -99,6 +120,130 @@ pub(crate) struct Stats {
     picture: crate::info::Picture,
     /// Frames shown a second (with frame generation, more than `fps`, the frames rendered).
     shown: f64,
+    /// The detailed style's figures (read only while it is drawn).
+    detail: Option<Detail>,
+}
+
+/// Of a frame, from the present path's meter once a second (`host.rs`, the frame-rate line's
+/// counters over the same frames): milliseconds and megabytes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Second {
+    /// The thread that holds the submission lock at work (preparing, copying back), and the
+    /// part of it preparing submissions (title memory copies, texture refreshes).
+    pub submit_ms: f64,
+    pub prepare_ms: f64,
+    /// That thread standing waiting for the card.
+    pub wait_ms: f64,
+    /// The card at work: the frame less the time it had nothing of ours queued.
+    pub card_ms: f64,
+    /// Title memory copied to the card's copies: time and megabytes.
+    pub copy_ms: f64,
+    pub copy_mb: f64,
+    /// Textures refreshed from title memory: time and megabytes hashed.
+    pub texture_ms: f64,
+    pub texture_mb: f64,
+    /// Shader-written ranges compared and copied back into title memory: time and megabytes.
+    pub back_ms: f64,
+    pub back_mb: f64,
+    /// Megabytes sent up to the card's copies of title buffers.
+    pub up_mb: f64,
+    /// Draws and dispatches recorded but not run on the host.
+    pub dropped: f64,
+}
+
+impl Second {
+    fn figures(&self) -> [f64; 12] {
+        [
+            self.submit_ms,
+            self.prepare_ms,
+            self.wait_ms,
+            self.card_ms,
+            self.copy_ms,
+            self.copy_mb,
+            self.texture_ms,
+            self.texture_mb,
+            self.back_ms,
+            self.back_mb,
+            self.up_mb,
+            self.dropped,
+        ]
+    }
+}
+
+/// [`Second`]'s figures as `f64` bits: stored once a second by the meter, read by this thread.
+static SECOND: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+
+/// Called once a second by the present path's meter.
+pub(crate) fn set_second(s: &Second) {
+    for (slot, v) in SECOND.iter().zip(s.figures()) {
+        slot.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn second() -> Second {
+    let [submit_ms, prepare_ms, wait_ms, card_ms, copy_ms, copy_mb, texture_ms, texture_mb, back_ms, back_mb, up_mb, dropped] =
+        SECOND.each_ref().map(|slot| f64::from_bits(slot.load(Ordering::Relaxed)));
+    Second { submit_ms, prepare_ms, wait_ms, card_ms, copy_ms, copy_mb, texture_ms, texture_mb, back_ms, back_mb, up_mb, dropped }
+}
+
+/// Frame times kept for the detailed style's graph.
+const HISTORY: usize = 120;
+/// The last frames' times in milliseconds as `f32` bits, round ([`TIMES_NEXT`] the next slot,
+/// counted from the start).
+static TIMES: [AtomicU32; HISTORY] = [const { AtomicU32::new(0) }; HISTORY];
+static TIMES_NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A frame was presented `ms` after the one before (the present path's meter, every frame: one
+/// relaxed add and one store).
+pub(crate) fn note_frame_time(ms: f32) {
+    let at = TIMES_NEXT.fetch_add(1, Ordering::Relaxed);
+    TIMES[(at % HISTORY as u64) as usize].store(ms.to_bits(), Ordering::Relaxed);
+}
+
+/// The last frames' times, the newest last, and how many frames came since `seen` (then set to
+/// the count now).
+fn frame_times(seen: &mut u64) -> (Vec<f32>, usize) {
+    let next = TIMES_NEXT.load(Ordering::Relaxed);
+    let kept = next.min(HISTORY as u64);
+    let times = (next - kept..next).map(|i| f32::from_bits(TIMES[(i % HISTORY as u64) as usize].load(Ordering::Relaxed))).collect();
+    let new = next.saturating_sub(*seen).min(kept) as usize;
+    *seen = next;
+    (times, new)
+}
+
+/// What the detailed style shows beyond the box's figures.
+#[derive(Clone, Default)]
+pub(crate) struct Detail {
+    /// The last frames' times in milliseconds, the newest last, and the longest of those since
+    /// the last refresh.
+    history: Vec<f32>,
+    worst: f64,
+    second: Second,
+    /// Textures picked by index waiting to be uploaded: due now, and of all in the queue.
+    due: u64,
+    queued: u64,
+    /// This process's committed memory, the PC's memory shared with the card in use, and the
+    /// system's memory free, in GB.
+    committed: f64,
+    shared: Option<f64>,
+    free: f64,
+    /// Frames whose texture pass a host-RAM cap made smaller: a second (since the last
+    /// refresh), and since the start.
+    capped: (f64, u64),
+    /// The reason most draws were dropped for since the last 5-second line, and its share.
+    why: Option<(usize, f64)>,
+    /// What the last refresh of the panel took on this thread (sampling, drawing, showing), ms.
+    cost_ms: f64,
+}
+
+/// What the detailed style keeps between refreshes.
+#[derive(Default)]
+struct Since {
+    frames: u64,
+    capped: u64,
+    at: Option<std::time::Instant>,
+    why: Option<(usize, f64)>,
+    cost_ms: f64,
 }
 
 /// Draws per frame, times 100, and the meter's last thirty frame rates (one a second).
@@ -131,7 +276,7 @@ fn more_figures() -> (f64, Option<(f64, f64, f64)>) {
 /// Shows or hides the panel (the F1 menu).
 pub(crate) fn set_visible(on: bool) {
     VISIBLE.store(on, Ordering::Relaxed);
-    BAR.store(PICKED_BAR.load(Ordering::Relaxed), Ordering::Relaxed);
+    STYLE.store(PICKED.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 fn frame_figures() -> (f64, f64) {
@@ -248,16 +393,29 @@ fn cpu_name() -> String {
 const MB: f64 = 1024.0 * 1024.0;
 const GB: f64 = MB * 1024.0;
 
-fn sample(cpu: &mut Cpu, gpu: Option<&Gpu3d>, adapter: Option<&IDXGIAdapter3>, names: &(String, String)) -> Stats {
+/// The panel's figures; `since`: the detailed style's are read too (it is the one drawn).
+fn sample(
+    cpu: &mut Cpu,
+    gpu: Option<&Gpu3d>,
+    adapter: Option<&IDXGIAdapter3>,
+    names: &(String, String),
+    since: Option<&mut Since>,
+) -> Stats {
     // SAFETY: plain structs filled by the calls.
-    let (working, used, total) = unsafe {
+    let (working, used, total, committed, free) = unsafe {
         let mut pm = std::mem::zeroed::<PROCESS_MEMORY_COUNTERS_EX>();
         pm.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         GetProcessMemoryInfo(GetCurrentProcess(), std::ptr::from_mut(&mut pm).cast(), pm.cb);
         let mut ms = std::mem::zeroed::<MEMORYSTATUSEX>();
         ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
         GlobalMemoryStatusEx(&mut ms);
-        (pm.WorkingSetSize as f64, (ms.ullTotalPhys - ms.ullAvailPhys) as f64, ms.ullTotalPhys as f64)
+        (
+            pm.WorkingSetSize as f64,
+            (ms.ullTotalPhys - ms.ullAvailPhys) as f64,
+            ms.ullTotalPhys as f64,
+            pm.PrivateUsage as f64,
+            ms.ullAvailPhys as f64,
+        )
     };
     let mut vram = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: a plain query filling our struct.
@@ -267,7 +425,42 @@ fn sample(cpu: &mut Cpu, gpu: Option<&Gpu3d>, adapter: Option<&IDXGIAdapter3>, n
     };
     let (fps, ms) = frame_figures();
     let (draws, half_minute) = more_figures();
+    let detail = since.map(|since| {
+        let (history, new) = frame_times(&mut since.frames);
+        let worst = history[history.len() - new..].iter().copied().fold(0.0f32, f32::max);
+        let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: a plain query filling our struct.
+        let shared = match adapter.map(|a| unsafe { a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared) }) {
+            Some(Ok(())) => Some(shared.CurrentUsage as f64 / GB),
+            _ => None,
+        };
+        let [queued, due] = [0, 1].map(|i| crate::draw::HEAP_TEXTURES_QUEUE[i].load(Ordering::Relaxed));
+        let capped_now: u64 = crate::residency::CAPPED.iter().map(|c| c.load(Ordering::Relaxed)).sum();
+        let now = std::time::Instant::now();
+        let capped_rate = since.at.map_or(0.0, |at| {
+            capped_now.saturating_sub(since.capped) as f64 / (now - at).as_secs_f64().max(0.05)
+        });
+        (since.capped, since.at) = (capped_now, Some(now));
+        // The counts go back to 0 with the 5-second line: the last reason stays until a new one.
+        if let Some(why) = crate::dropwhy::top() {
+            since.why = Some(why);
+        }
+        Detail {
+            history,
+            worst: f64::from(worst),
+            second: second(),
+            due,
+            queued,
+            committed: committed / GB,
+            shared,
+            free: free / GB,
+            capped: (capped_rate, capped_now),
+            why: since.why,
+            cost_ms: since.cost_ms,
+        }
+    });
     Stats {
+        detail,
         draws,
         half_minute,
         fps,
@@ -644,6 +837,300 @@ const ACCENT: [u8; 3] = [90, 160, 255];
 const GREEN: [u8; 3] = [96, 220, 130];
 const YELLOW: [u8; 3] = [250, 204, 70];
 const SOFT: [u8; 3] = [200, 204, 212];
+const RED: [u8; 3] = [255, 98, 88];
+
+/// The colour of a frame's time: within 60 a second, within 30, slower.
+fn time_colour(ms: f32) -> [u8; 3] {
+    if ms <= 17.5 {
+        GREEN
+    } else if ms <= 34.5 {
+        YELLOW
+    } else {
+        RED
+    }
+}
+
+/// The colour of a share of something limited: fine, near the limit (`near`), at it (`at`).
+fn part_colour(part: f64, near: f64, at: f64) -> [u8; 3] {
+    if part >= at {
+        RED
+    } else if part >= near {
+        YELLOW
+    } else {
+        GREEN
+    }
+}
+
+/// A count as it is read at a glance: 5210, 12.4K, 1.2M.
+fn count(n: f64) -> String {
+    if n >= 999_500.0 {
+        format!("{:.1}M", n / 1e6)
+    } else if n >= 10_000.0 {
+        format!("{:.1}K", n / 1e3)
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+/// A plain rectangle of `rgb` at opacity `a`.
+fn rect(bm: &mut Bitmap, x: i32, y: i32, w: i32, h: i32, rgb: [u8; 3], a: u32) {
+    for py in y.max(0)..y + h {
+        for px in x.max(0)..x + w {
+            bm.over(px as usize, py as usize, rgb, a);
+        }
+    }
+}
+
+/// The last frames' times as bars from the bottom of a box `w` x `h` at (x, y), the box as
+/// high as 33.3 ms (30 a second), or more where frames are longer, with lines at 16.7 and
+/// 33.3 ms (after Skunk's graph).
+fn graph(bm: &mut Bitmap, (x, y, w, h): (i32, i32, i32, i32), history: &[f32], s: f32) {
+    bm.fill_round((x as usize, y as usize, w as usize, h as usize), 3.0 * s, [0, 0, 0], 110);
+    let longest = history.iter().copied().fold(0.0f32, f32::max);
+    let top_ms = if longest <= 33.4 { 33.4 } else if longest <= 66.7 { 66.7 } else { (longest / 50.0).ceil() * 50.0 };
+    for mark in [16.67f32, 33.33] {
+        if mark < top_ms {
+            rect(bm, x + 1, y + h - 1 - (mark / top_ms * (h - 2) as f32) as i32, w - 2, 1, [255, 255, 255], 40);
+        }
+    }
+    let each = (w - 2) as f32 / HISTORY as f32;
+    let shown = history.len().min(HISTORY);
+    for (i, &ms) in history[history.len() - shown..].iter().enumerate() {
+        let slot = HISTORY - shown + i;
+        let bx = x + 1 + (slot as f32 * each) as i32;
+        let bw = (x + 1 + ((slot + 1) as f32 * each) as i32 - bx).max(1);
+        let bh = ((ms / top_ms).min(1.0) * (h - 2) as f32).round().max(1.0) as i32;
+        rect(bm, bx, y + h - 1 - bh, bw, bh, time_colour(ms), 230);
+    }
+}
+
+/// Why draws were dropped ([`crate::dropwhy`]'s reasons, by number), in a few words.
+fn why_text(kind: usize) -> &'static str {
+    let t = crate::menu::t;
+    match kind {
+        0 => t("deixado de fora (RT desligado)", "left out (RT off)"),
+        1 => t("variante ainda não feita", "variant not made yet"),
+        2 => t("pipeline ainda não feito", "pipeline not made yet"),
+        3 => t("shader não traduz / recusado", "shader not translated / refused"),
+        4 => t("sem pipeline", "no pipeline set"),
+        5 => t("pipeline de outro tipo", "pipeline of another kind"),
+        6 => t("ligações falharam", "bindings failed"),
+        7 => t("índices não achados", "index buffer not found"),
+        8 => t("retângulos não expandidos", "rectangles not expanded"),
+        9 => t("construtor de RT (desligado)", "RT builder (off)"),
+        _ => t("outro", "other"),
+    }
+}
+
+/// Draws the detailed style for a frame `frame_h` pixels tall: the box's family (dark
+/// translucent rounded panel, the same fonts and colours) with what the frame costs, top to
+/// bottom: the frame rates, the frame's time and the longest's with the last frames' times as a
+/// graph; bars for the submitting thread's and the card's share of a frame and how full the
+/// card's memory is; memory and the texture queue; the last second's figures per frame (draws,
+/// dropped and why, copies, waits); what this panel takes. Layout after Skunk's telemetry panel
+/// (`host/ui/hud_view.rs`), GPL-3.0-or-later. A premultiplied RGBA bitmap, sized to its content.
+pub(crate) fn render_detailed(stats: &Stats, frame_h: usize) -> Option<Bitmap> {
+    let d = stats.detail.clone().unwrap_or_default();
+    let sec = d.second;
+    let s = scale(frame_h);
+    let px = |v: f32| (v * s).round() as i32;
+    let g = Gdi::new(s)?;
+    let t = crate::menu::t;
+    let fg_on = stats.picture.framegen.is_some();
+    let pad = px(14.0);
+
+    // The bars: how busy, how full.
+    let frame = stats.ms.max(0.001);
+    let submit = (sec.submit_ms / frame).clamp(0.0, 1.0);
+    let card = (sec.card_ms / frame).clamp(0.0, 1.0);
+    let vram = stats.vram.map_or(0.0, |(u, b)| if b > 0.0 { u / b } else { 0.0 });
+    let bars: [(&str, f64, String, [u8; 3]); 3] = [
+        (
+            t("THREAD DE ENVIO", "SUBMIT THREAD"),
+            submit,
+            format!("{:.0}%  {:.1} ms", submit * 100.0, sec.submit_ms),
+            part_colour(submit, 0.75, 0.92),
+        ),
+        (t("PLACA (GPU)", "CARD (GPU)"), card, format!("{:.0}%  {:.1} ms", card * 100.0, sec.card_ms), part_colour(card, 0.85, 0.97)),
+        ("VRAM", vram, stats.vram.map_or("n/a".into(), |(u, b)| format!("{u:.1} / {b:.1} GB")), part_colour(vram, 0.85, 0.95)),
+    ];
+    // The counts, two in a line: what is held now, then the last second's per frame.
+    let due_colour = if d.due >= 2000 { RED } else if d.due >= 500 { YELLOW } else { WHITE };
+    let (cut_rate, cut_total) = d.capped;
+    let held: [(&str, String, [u8; 3]); 6] = [
+        (t("Texturas na fila", "Textures queued"), format!("{} {}", count(d.due as f64), t("devidas", "due")), due_colour),
+        (t("Fila inteira", "Whole queue"), count(d.queued as f64), WHITE),
+        (t("RAM do processo", "Process RAM"), format!("{:.1} GB", d.committed), WHITE),
+        (
+            t("RAM livre", "Free RAM"),
+            format!("{:.1} GB", d.free),
+            if d.free < 2.0 { RED } else if d.free < 4.0 { YELLOW } else { WHITE },
+        ),
+        (
+            t("VRAM compartilhada", "Shared VRAM"),
+            d.shared.map_or("n/a".into(), |gb| format!("{gb:.1} GB")),
+            if d.shared.is_some_and(|gb| gb >= 1.0) { YELLOW } else { WHITE },
+        ),
+        (
+            t("Passes cortados (RAM)", "Passes cut (RAM)"),
+            format!("{cut_rate:.1}/s  \u{b7}  {}", count(cut_total as f64)),
+            if cut_rate > 0.0 { YELLOW } else { WHITE },
+        ),
+    ];
+    let per_frame: [(&str, String, [u8; 3]); 8] = [
+        ("Draws", count(stats.draws), WHITE),
+        (t("Descartados", "Dropped"), format!("{:.1}", sec.dropped), if sec.dropped >= 0.5 { YELLOW } else { WHITE }),
+        (t("Da memória do jogo", "From title memory"), format!("{:.1} MB  {:.1} ms", sec.copy_mb, sec.copy_ms), WHITE),
+        (t("Enviado à placa", "Sent to the card"), format!("{:.1} MB", sec.up_mb), WHITE),
+        (t("Preparando", "Preparing"), format!("{:.1} ms", sec.prepare_ms), WHITE),
+        (t("Espera a placa", "Waits for the card"), format!("{:.1} ms", sec.wait_ms), WHITE),
+        (t("Texturas lidas", "Textures refreshed"), format!("{:.1} MB  {:.1} ms", sec.texture_mb, sec.texture_ms), WHITE),
+        (t("Cópia de volta", "Copy back"), format!("{:.1} MB  {:.1} ms", sec.back_mb, sec.back_ms), WHITE),
+    ];
+    let why = d
+        .why
+        .filter(|_| sec.dropped >= 0.05)
+        .map(|(kind, share)| format!("{} {} ({:.0}%)", t("Descartados por:", "Dropped for:"), why_text(kind), share * 100.0));
+    let captions = [t("MEMÓRIA E FILA", "MEMORY AND QUEUE"), t("POR QUADRO  \u{b7}  ÚLTIMO SEGUNDO", "PER FRAME  \u{b7}  LAST SECOND")];
+    let footer = [
+        format!("{}  \u{b7}  {}  \u{b7}  {}", stats.picture.console, sizes(&stats.picture), stats.picture.upscaler),
+        format!(
+            "{} {:.1} ms {}  \u{b7}  build {}",
+            t("este painel", "this panel"),
+            d.cost_ms,
+            t("por atualização (thread próprio)", "a refresh (own thread)"),
+            option_env!("VICTORY_BUILD").unwrap_or("?")
+        ),
+    ];
+
+    // The top: the frames rendered large; at the right half those shown with frame
+    // generation, or that it is off.
+    let real_text = format!("{:.0}", stats.fps);
+    let shown_text = format!("{:.0}", stats.shown);
+    let fg_text = framegen_text(&stats.picture, stats.fps, stats.shown);
+    let frame_line = format!("{} {:.1} ms  \u{b7}  {} {:.0} ms", t("quadro", "frame"), stats.ms, t("pior", "worst"), d.worst);
+
+    // Width: the widest of what is drawn, with at least a comfortable minimum.
+    let stack = |a: &str, b: &str| g.measure(SMALL, a).0.max(g.measure(SMALL, b).0);
+    let top_half = g.measure(BIG, &real_text).0 + px(6.0) + stack("FPS", t("reais", "real"));
+    let top_right = if fg_on { g.measure(BIG, &shown_text).0 + px(6.0) + stack("FPS", &fg_text) } else { stack(t("Geração de quadros", "Frame generation"), &fg_text) };
+    let cell_w = |(name, value, _): &(&str, String, [u8; 3])| g.measure(SMALL, name).0.max(g.measure(VALUE, value).0) + px(10.0);
+    let column = held.iter().chain(per_frame.iter()).map(cell_w).max().unwrap_or(0);
+    let bar_w = bars.iter().map(|(n, _, v, _)| g.measure(SMALL, n).0 + px(16.0) + g.measure(VALUE, v).0).max().unwrap_or(0);
+    let inner = [
+        px(372.0),
+        2 * top_half.max(top_right) + px(12.0),
+        2 * column,
+        bar_w,
+        g.measure(ROW, &frame_line).0,
+        why.as_ref().map_or(0, |w| g.measure(ROW, w).0),
+    ]
+    .into_iter()
+    .chain(footer.iter().map(|f| g.measure(SMALL, f).0))
+    .max()
+    .unwrap_or(0);
+    let w = inner + 2 * pad;
+    let column = inner / 2;
+
+    // Height, as drawn below.
+    let big_h = g.measure(BIG, "0").1;
+    let row_h = g.measure(ROW, "Ag").1 + px(3.0);
+    let small_h = g.measure(SMALL, "Ag").1 + px(1.0);
+    let value_h = g.measure(VALUE, "Ag").1;
+    let graph_h = px(54.0);
+    let bar_th = px(7.0);
+    let bar_h = small_h.max(value_h) + px(3.0) + bar_th + px(9.0);
+    let cell_h = small_h + value_h + px(6.0);
+    let sep = px(9.0);
+    let caption_h = small_h + px(2.0);
+    let h = pad
+        + big_h
+        + px(6.0)
+        + row_h
+        + px(2.0)
+        + graph_h
+        + px(12.0)
+        + 3 * bar_h
+        + sep
+        - px(4.0)
+        + caption_h
+        + 3 * cell_h
+        + px(4.0)
+        + caption_h
+        + 4 * cell_h
+        + why.as_ref().map_or(0, |_| row_h)
+        + sep
+        + footer.len() as i32 * small_h
+        + pad;
+    let mut bm = Bitmap::new(w as usize, h as usize);
+    bm.fill_round((0, 0, w as usize, h as usize), 10.0 * s, BG, 218);
+    let right = |font, text: &str| w - pad - g.measure(font, text).0;
+    let line = |bm: &mut Bitmap, y: i32| rect(bm, pad, y, w - 2 * pad, 1, [255, 255, 255], 24);
+
+    let mut y = pad;
+    // The rates, each number with "FPS" and what it counts stacked beside it.
+    let pair = |bm: &mut Bitmap, x: i32, top: &str, under: &str, colour: [u8; 3]| {
+        let top_y = y + g.ascent[BIG] - g.ascent[SMALL] - small_h;
+        g.draw(bm, SMALL, top, x, top_y, colour);
+        g.draw(bm, SMALL, under, x, top_y + small_h, DIM);
+    };
+    g.draw(&mut bm, BIG, &real_text, pad, y, fps_colour(stats.fps));
+    pair(&mut bm, pad + g.measure(BIG, &real_text).0 + px(6.0), "FPS", t("reais", "real"), DIM);
+    let half = pad + column + px(6.0);
+    if fg_on {
+        g.draw(&mut bm, BIG, &shown_text, half, y, ACCENT);
+        pair(&mut bm, half + g.measure(BIG, &shown_text).0 + px(6.0), "FPS", &fg_text, ACCENT);
+    } else {
+        pair(&mut bm, half, t("Geração de quadros", "Frame generation"), &fg_text, DIM);
+    }
+    y += big_h + px(6.0);
+    g.draw(&mut bm, ROW, &frame_line, pad, y, DIM);
+    y += row_h + px(2.0);
+    graph(&mut bm, (pad, y, w - 2 * pad, graph_h), &d.history, s);
+    y += graph_h + px(12.0);
+
+    for (name, part, value, colour) in &bars {
+        g.draw(&mut bm, SMALL, name, pad, y + small_h.max(value_h) - small_h, DIM);
+        g.draw(&mut bm, VALUE, value, right(VALUE, value), y, if *colour == GREEN { WHITE } else { *colour });
+        let track_y = y + small_h.max(value_h) + px(3.0);
+        bm.fill_round((pad as usize, track_y as usize, (w - 2 * pad) as usize, bar_th as usize), bar_th as f32 / 2.0, [255, 255, 255], 28);
+        let filled = ((w - 2 * pad) as f64 * part.clamp(0.0, 1.0)).round() as i32;
+        if filled > 0 {
+            bm.fill_round((pad as usize, track_y as usize, filled.max(bar_th) as usize, bar_th as usize), bar_th as f32 / 2.0, *colour, 235);
+        }
+        y += bar_h;
+    }
+
+    line(&mut bm, y - px(4.0));
+    y += sep - px(4.0);
+    let cells = |bm: &mut Bitmap, y: i32, list: &[(&str, String, [u8; 3])]| {
+        for (i, (name, value, colour)) in list.iter().enumerate() {
+            let (cx, cy) = (pad + (i as i32 % 2) * column, y + (i as i32 / 2) * cell_h);
+            g.draw(bm, SMALL, name, cx, cy, DIMMER);
+            g.draw(bm, VALUE, value, cx, cy + small_h, *colour);
+        }
+    };
+    g.draw(&mut bm, SMALL, captions[0], pad, y, ACCENT);
+    y += caption_h;
+    cells(&mut bm, y, &held);
+    y += 3 * cell_h + px(4.0);
+    g.draw(&mut bm, SMALL, captions[1], pad, y, ACCENT);
+    y += caption_h;
+    cells(&mut bm, y, &per_frame);
+    y += 4 * cell_h;
+    if let Some(why) = &why {
+        g.draw(&mut bm, ROW, why, pad, y, YELLOW);
+        y += row_h;
+    }
+    y += sep / 2 - 1;
+    line(&mut bm, y);
+    y += sep - sep / 2 + 1;
+    for (i, text) in footer.iter().enumerate() {
+        g.draw(&mut bm, SMALL, text, pad, y, if i == 0 { DIM } else { DIMMER });
+        y += small_h;
+    }
+    Some(bm)
+}
 
 /// Draws the F1 options menu for a frame `frame_h` pixels tall.
 pub(crate) fn render_menu(frame_h: usize) -> Option<Bitmap> {
@@ -980,6 +1467,7 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
         tracing::info!(gpu = %gpu_name, panel = VISIBLE.load(Ordering::Relaxed), "overlay on (F10: panel style, then hidden; F1: options)");
         let mut cpu = Cpu(0, 0);
         cpu.percent();
+        let mut since = Since::default();
         let gpu = Gpu3d::new();
         let mut f10 = false;
         let mut menu_keys = [false; crate::menu::WATCHED.len()];
@@ -1009,8 +1497,10 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             present(menu_window, &bm, at);
             SetWindowPos(menu_window, HWND_TOPMOST, at.x, at.y, bm.w as i32, bm.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         };
-        let refresh = |cpu: &mut Cpu| {
-            let stats = sample(cpu, gpu.as_ref(), adapter.as_ref(), &names);
+        let refresh = |cpu: &mut Cpu, since: &mut Since| {
+            let began = std::time::Instant::now();
+            let style = STYLE.load(Ordering::Relaxed);
+            let stats = sample(cpu, gpu.as_ref(), adapter.as_ref(), &names, (style == DETAILED).then_some(&mut *since));
             let mut client = std::mem::zeroed::<RECT>();
             let mut origin = POINT { x: 0, y: 0 };
             let show = VISIBLE.load(Ordering::Relaxed)
@@ -1021,7 +1511,11 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                 && GetClientRect(game, &mut client) != 0
                 && ClientToScreen(game, &mut origin) != 0;
             let frame_h = client.bottom.max(1) as usize;
-            let drawn = || if BAR.load(Ordering::Relaxed) { render_bar(&stats, frame_h) } else { render(&stats, frame_h) };
+            let drawn = || match style {
+                BAR => render_bar(&stats, frame_h),
+                DETAILED => render_detailed(&stats, frame_h),
+                _ => render(&stats, frame_h),
+            };
             let Some(bm) = show.then(drawn).flatten() else {
                 ShowWindow(window, SW_HIDE);
                 return;
@@ -1030,6 +1524,8 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
             let at = POINT { x: origin.x + m, y: origin.y + m };
             present(window, &bm, at);
             SetWindowPos(window, HWND_TOPMOST, at.x, at.y, bm.w as i32, bm.h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // Shown by the next refresh: what this one took, sampling, drawing and showing.
+            since.cost_ms = began.elapsed().as_secs_f64() * 1e3;
         };
         // Shown whether or not the game is in front: owned by the game's window, it stays just
         // above it in the order of windows and goes behind whatever the player switched to.
@@ -1080,14 +1576,14 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
             );
         };
-        refresh(&mut cpu);
+        refresh(&mut cpu, &mut since);
         draw_menu();
         draw_prime();
         let mut msg = std::mem::zeroed::<MSG>();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_TIMER && msg.hwnd == window {
                 if msg.wParam == REFRESH {
-                    refresh(&mut cpu);
+                    refresh(&mut cpu, &mut since);
                     draw_prime();
                     if crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed) {
                         // The status line (sizes, frame generation) follows the game.
@@ -1099,14 +1595,14 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                     let front = ours_in_front();
                     let d10 = down(VK_F10);
                     if front && d10 && !f10 {
-                        let (shown, bar) = f10_next(
+                        let (shown, style) = f10_next(
                             VISIBLE.load(Ordering::Relaxed),
-                            BAR.load(Ordering::Relaxed),
-                            PICKED_BAR.load(Ordering::Relaxed),
+                            STYLE.load(Ordering::Relaxed),
+                            PICKED.load(Ordering::Relaxed),
                         );
                         VISIBLE.store(shown, Ordering::Relaxed);
-                        BAR.store(bar, Ordering::Relaxed);
-                        refresh(&mut cpu);
+                        STYLE.store(style, Ordering::Relaxed);
+                        refresh(&mut cpu, &mut since);
                     }
                     f10 = d10;
                     let mut pressed = Vec::new();
@@ -1117,12 +1613,12 @@ fn run(game: HWND, adapter: Option<IDXGIAdapter3>) {
                         }
                         *was = d;
                     }
-                    let was_bar = BAR.load(Ordering::Relaxed);
+                    let was_style = STYLE.load(Ordering::Relaxed);
                     if !pressed.is_empty() && crate::menu::pressed(&pressed) {
                         let was_visible = IsWindowVisible(window) != 0;
                         draw_menu();
-                        if was_visible != VISIBLE.load(Ordering::Relaxed) || was_bar != BAR.load(Ordering::Relaxed) {
-                            refresh(&mut cpu);
+                        if was_visible != VISIBLE.load(Ordering::Relaxed) || was_style != STYLE.load(Ordering::Relaxed) {
+                            refresh(&mut cpu, &mut since);
                         }
                     }
                 }
@@ -1139,15 +1635,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn f10_shows_the_picked_style_then_the_other_then_hides() {
-        // Picked the box: box, bar, hidden, box again.
-        assert_eq!(f10_next(true, false, false), (true, true));
-        assert_eq!(f10_next(true, true, false), (false, false));
-        assert_eq!(f10_next(false, false, false), (true, false));
-        // Picked the bar: bar, box, hidden, bar again.
-        assert_eq!(f10_next(true, true, true), (true, false));
-        assert_eq!(f10_next(true, false, true), (false, true));
-        assert_eq!(f10_next(false, true, true), (true, true));
+    fn f10_shows_the_picked_style_then_the_others_then_hides() {
+        // Picked the box: box, bar, detailed, hidden, box again.
+        assert_eq!(f10_next(true, BOX, BOX), (true, BAR));
+        assert_eq!(f10_next(true, BAR, BOX), (true, DETAILED));
+        assert_eq!(f10_next(true, DETAILED, BOX), (false, BOX));
+        assert_eq!(f10_next(false, BOX, BOX), (true, BOX));
+        // Picked the bar: bar, detailed, box, hidden, bar again.
+        assert_eq!(f10_next(true, BAR, BAR), (true, DETAILED));
+        assert_eq!(f10_next(true, DETAILED, BAR), (true, BOX));
+        assert_eq!(f10_next(true, BOX, BAR), (false, BAR));
+        assert_eq!(f10_next(false, BAR, BAR), (true, BAR));
+        // Picked the detailed: detailed, box, bar, hidden.
+        assert_eq!(f10_next(true, DETAILED, DETAILED), (true, BOX));
+        assert_eq!(f10_next(true, BOX, DETAILED), (true, BAR));
+        assert_eq!(f10_next(true, BAR, DETAILED), (false, DETAILED));
+        assert_eq!(f10_next(false, BAR, DETAILED), (true, DETAILED));
+    }
+
+    #[test]
+    fn styles_by_name() {
+        assert_eq!(style_of("bar"), BAR);
+        assert_eq!(style_of(" Detailed "), DETAILED);
+        assert_eq!(style_of("panel"), BOX);
+        assert_eq!(style_of(""), BOX);
+    }
+
+    #[test]
+    fn the_detailed_style_draws_with_and_without_figures() {
+        let mut stats = Stats { ms: 33.0, fps: 30.0, shown: 30.0, ..Stats::default() };
+        assert!(render_detailed(&stats, 1080).is_some());
+        stats.detail = Some(Detail {
+            history: (0..200).map(|i| 10.0 + (i % 40) as f32 * 2.0).collect(),
+            worst: 88.0,
+            second: Second { submit_ms: 40.0, card_ms: 20.0, dropped: 3.0, ..Second::default() },
+            why: Some((2, 0.7)),
+            ..Detail::default()
+        });
+        stats.vram = Some((7.9, 11.1));
+        assert!(render_detailed(&stats, 720).is_some());
     }
 
     /// Writes a bitmap over the game-ish dark grey as a 24-bit BMP.
@@ -1208,9 +1734,36 @@ mod tests {
                 framegen: Some("AMD"),
             },
             shown: 43.4,
+            detail: Some(Detail {
+                history: (0..120).map(|i| 42.0 + ((i * 7) % 13) as f32 - if i % 37 == 0 { -30.0 } else { 0.0 }).collect(),
+                worst: 74.0,
+                second: Second {
+                    submit_ms: 31.2,
+                    prepare_ms: 18.4,
+                    wait_ms: 6.1,
+                    card_ms: 24.7,
+                    copy_ms: 4.2,
+                    copy_mb: 38.5,
+                    texture_ms: 7.9,
+                    texture_mb: 120.3,
+                    back_ms: 2.3,
+                    back_mb: 1.4,
+                    up_mb: 41.0,
+                    dropped: 12.4,
+                },
+                due: 640,
+                queued: 2310,
+                committed: 14.2,
+                shared: Some(0.4),
+                free: 9.8,
+                capped: (0.0, 3),
+                why: Some((2, 0.73)),
+                cost_ms: 1.6,
+            }),
         };
         save_bmp(&render(&stats, 1080).unwrap(), &dir.join("panel.bmp"));
         save_bmp(&render_bar(&stats, 1080).unwrap(), &dir.join("bar.bmp"));
+        save_bmp(&render_detailed(&stats, 1080).unwrap(), &dir.join("detailed.bmp"));
         save_bmp(&render_menu(1080).unwrap(), &dir.join("menu.bmp"));
         let prime = crate::prime::Shown {
             phase: crate::prime::Phase::Settling,

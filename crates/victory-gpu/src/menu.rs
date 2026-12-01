@@ -116,7 +116,11 @@ fn items() -> Vec<Item> {
         Item {
             key: "overlay_style",
             label: t("Estilo do painel", "Panel style"),
-            values: owned(&[("panel", t("CAIXA NO CANTO", "BOX IN THE CORNER")), ("bar", t("BARRA NO TOPO", "BAR AT THE TOP"))]),
+            values: owned(&[
+                ("panel", t("CAIXA NO CANTO", "BOX IN THE CORNER")),
+                ("bar", t("BARRA NO TOPO", "BAR AT THE TOP")),
+                ("detailed", t("DETALHADO", "DETAILED")),
+            ]),
         },
     ]
 }
@@ -153,7 +157,10 @@ fn started_value(key: &str) -> String {
             .unwrap_or_else(|| "quality".into()),
         "series_x" => if crate::console::current() == crate::console::Console::SeriesX { "1" } else { "0" }.into(),
         "overlay" => if var("VICTORY_OVERLAY").as_deref() == Some("0") { "0" } else { "1" }.into(),
-        "overlay_style" => if var("VICTORY_OVERLAY_STYLE").as_deref() == Some("bar") { "bar" } else { "panel" }.into(),
+        "overlay_style" => match var("VICTORY_OVERLAY_STYLE").as_deref() {
+            Some(style @ ("bar" | "detailed")) => style.into(),
+            _ => "panel".into(),
+        },
         _ => String::new(),
     }
 }
@@ -223,7 +230,7 @@ impl Menu {
         let value = self.values[i].as_str();
         match self.items[i].key {
             "overlay" => crate::overlay::set_visible(value != "0"),
-            "overlay_style" => crate::overlay::set_bar(value == "bar"),
+            "overlay_style" => crate::overlay::set_style(crate::overlay::style_of(value)),
             "framegen" if framegen_live(value) => match value {
                 "amd" => crate::framegen::set_enabled(true),
                 "0" => {

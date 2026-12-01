@@ -275,3 +275,41 @@ fn prepare_stores_the_probes_when_the_runs_have_no_library() {
     drop(runs);
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written.modified().unwrap());
 }
+
+/// On the software adapter: a runs' library the host takes but with no
+/// probe of this list (a new install's first-load session, run before the
+/// list was written) gives nothing to compare with; Prepare then writes an
+/// empty library with the probes in its place, which a run checks against.
+#[test]
+fn prepare_writes_the_probes_over_a_runs_library_without_them() {
+    use super::super::library::{RunsLibrary, empty_runs_library_on, open_runs_library_on};
+    let _turn = crate::indirect::tests::warp_turn();
+    let Some(device) = crate::inplace::tests::warp() else {
+        eprintln!("no software adapter here: nothing looked at");
+        return;
+    };
+    let Ok(device1) = device.cast::<ID3D12Device1>() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let places = Places::start(&device, dir.path()).expect("places");
+    // A library with nothing of this list in it, where a run takes it from.
+    let RunsLibrary::Empty(blank) = open_runs_library_on(&device1, dir.path()).expect("an empty library") else {
+        panic!("no library file yet");
+    };
+    blank.write().expect("an empty library written");
+    drop(blank);
+    let runs = open_runs_library_on(&device1, dir.path()).expect("the blank library");
+    if !matches!(runs, RunsLibrary::Kept(_)) {
+        eprintln!("the driver refuses an empty library: nothing looked at");
+        return;
+    }
+    assert!(matches!(places.check_runs(&device, &runs), Err(Refused::NoneToCompare(2))), "FRONT and END, both new");
+    drop(runs);
+    let seed = empty_runs_library_on(&device1, dir.path()).expect("an empty one in its place");
+    assert_eq!(
+        places.check_runs(&device, &RunsLibrary::Empty(seed)).expect("probes stored"),
+        (0, 2, places.list.id.clone())
+    );
+    let again = Places::start(&device, dir.path()).expect("places again");
+    let runs = open_runs_library_on(&device1, dir.path()).expect("the written library");
+    assert_eq!(again.check_runs(&device, &runs).expect("checked"), (2, 0, places.list.id.clone()));
+}

@@ -472,6 +472,11 @@ plain! {
     WAIT_VALUE wait_value = super::wait_value, (address: u64, comparison: u32, reference: u64);
     WAIT_VALUE64 wait_value64 = super::wait_value64, (address: u64, comparison: u32, reference: u64);
     SYNC sync = super::sync, (flags: u32, control: u32, address: u64, size: u64);
+    // Only in the tables of lists made with `VICTORY_OCCLUSION=host`
+    // (`super::OCCLUSION_THIN_FUNCTIONS`): with it off nothing writes these
+    // down. (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+    BEGIN_QUERY begin_query = super::begin_query, (heap: This, kind: u32, index: u32);
+    END_QUERY end_query = super::end_query, (heap: This, kind: u32, index: u32);
 }
 
 const fn after(n: u64) -> u64 {
@@ -824,6 +829,17 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         f[146] = barrier_groups as *const ();
         f[148] = allocate_upload as *const ();
     }
+    f
+}
+
+/// [`table`] with `BeginQuery`/`EndQuery` written down too, for lists made
+/// while `VICTORY_OCCLUSION=host` is on (`crate::occlusion`): run in order
+/// with the draws by the translating threads, on the list's host list.
+/// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+pub(super) const fn occlusion_table(newer: bool) -> [*const (); 160] {
+    let mut f = table(newer);
+    f[if newer { newer_slot(28) } else { 28 }] = begin_query as *const ();
+    f[if newer { newer_slot(29) } else { 29 }] = end_query as *const ();
     f
 }
 

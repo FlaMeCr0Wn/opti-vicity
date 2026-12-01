@@ -488,6 +488,19 @@ pub(crate) fn host_pipeline_for<'a>(this: This, bound: &host::TargetFormats) -> 
     make::ready(p)
 }
 
+/// Why a draw into views of the formats `bound` (`None`: a dispatch) found
+/// no host pipeline of `this` (`crate::dropwhy`).
+#[cfg(windows)]
+pub(crate) fn missing_kind(this: This, bound: Option<&host::TargetFormats>) -> usize {
+    make::missing_kind(&pipeline(this).host, bound)
+}
+
+/// The hashes of the shaders of `this`, joined by "+".
+#[cfg(windows)]
+pub(crate) fn hashes_of(this: This) -> String {
+    make::hashes(&pipeline(this).host)
+}
+
 /// Pipelines made again for the formats bound at their draw, since the start.
 #[cfg(windows)]
 pub(crate) fn variants_made() -> u64 {

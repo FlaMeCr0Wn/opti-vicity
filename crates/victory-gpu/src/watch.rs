@@ -3291,6 +3291,13 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
     crate::shadow::write_combined_freed(at, len);
+    // (`VICTORY_GPU_RO_SKIP`) GPU-read-only regions in it go too; with no
+    // length, those of the whole allocation.
+    if crate::shadow::has_gpu_readonly_from(at) {
+        let n = if len != 0 { len } else { allocation_end(at, at).saturating_sub(at) };
+        crate::shadow::gpu_readonly_freed(at, n);
+    }
+    crate::memclass::freed(at, len);
     // (Coder J, `VICTORY_KNOWN_WRITES`) What it showed goes: a mapping change
     // (run-152's seven changed-or-uncompared misses: pages of streaming GPU-view
     // windows found written by a guard opened here, unreadable, no mark since the take).

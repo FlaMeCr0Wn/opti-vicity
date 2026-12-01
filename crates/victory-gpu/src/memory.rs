@@ -736,7 +736,7 @@ impl Memory {
                 #[cfg(feature = "diagnostics")]
                 crate::host::refresh_kind(8);
                 self.copies[k].refresh(list, at, n);
-                self.copies[k].gpu_writes(list, at, n);
+                self.copies[k].shader_writes(list, at, n);
                 self.stats.back += 1;
             }
             at += n;

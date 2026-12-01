@@ -413,6 +413,28 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
+/// Why a draw into views of the formats `bound` (`None`: a dispatch) found
+/// no host pipeline of `p` (`crate::dropwhy`): left out, its variant for
+/// those formats or itself not made yet, or made without one. In every
+/// build, unlike [`missing`].
+pub(crate) fn missing_kind(p: &Arc<Pending>, bound: Option<&TargetFormats>) -> usize {
+    use crate::dropwhy::{FAILED, LEFT_OUT, MAKING, VARIANT_MAKING};
+    let (p, variant_of) = match (bound, p.graphics.as_deref()) {
+        (Some(b), Some(g)) if variants_on() && p.formats != *b && super::host::formats_differ(&p.formats, b) => {
+            (variant(p, g, &super::host::formats_for(&p.formats, b)), true)
+        }
+        _ => (p, false),
+    };
+    if p.left_out.is_some() {
+        return LEFT_OUT;
+    }
+    match p.made.get() {
+        Some(None) => FAILED,
+        _ if variant_of => VARIANT_MAKING,
+        _ => MAKING,
+    }
+}
+
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {

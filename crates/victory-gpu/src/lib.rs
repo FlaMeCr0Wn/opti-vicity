@@ -30,9 +30,15 @@ mod faultbook;
 #[cfg(windows)]
 mod cores;
 pub mod descriptor;
+#[cfg(windows)]
+mod heap_marks;
 pub mod device;
 #[cfg(windows)]
 mod draw;
+#[cfg(windows)]
+mod dropwhy;
+#[cfg(windows)]
+mod memclass;
 pub mod dxgi;
 #[cfg(windows)]
 pub mod external;
@@ -41,6 +47,11 @@ pub mod fence;
 pub mod info;
 #[cfg(windows)]
 pub mod menu;
+
+/// What a Prepare made ahead is good for (`build.rs`): the shader translator
+/// and how pipelines are made from its shaders. The launcher keys its
+/// "prepared" and "first load done" marks on it (`victory prepare-key`).
+pub const PREPARE_KEY: &str = env!("VICTORY_PREPARE_KEY");
 
 /// The F1 options menu is shown: the title gets no keyboard or mouse (`menu::input_blocked`).
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -70,6 +81,8 @@ mod inplace;
 mod land;
 pub mod list;
 pub mod object;
+#[cfg(windows)]
+mod occlusion; // (Skunk port) VICTORY_OCCLUSION=host: occlusion queries run on the host, off unless set
 #[cfg(windows)]
 mod overlay;
 pub mod pipeline;
@@ -156,7 +169,9 @@ pub fn frame_phase() -> u32 {
 #[cfg(windows)]
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
 #[cfg(windows)]
-pub use shadow::title_memory_write_combined;
+pub use shadow::{title_memory_gpu_readonly, title_memory_gpu_writable, title_memory_write_combined};
+#[cfg(windows)]
+pub use memclass::title_memory_class;
 #[cfg(windows)]
 pub use watch::{
     kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,

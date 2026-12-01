@@ -63,5 +63,27 @@ fn main() {
             }
         }
     }
-    println!("cargo:rustc-env=VICTORY_TRANSLATOR={}", hash.finalize().to_hex());
+    let translator = hash.finalize().to_hex();
+    println!("cargo:rustc-env=VICTORY_TRANSLATOR={translator}");
+    // What the launcher's Prepare depends on (`victory prepare-key`): the
+    // translator above and how pipelines are made from its shaders
+    // (`src/pipeline.rs`, `src/pipeline/`). Not the engine file's size and
+    // date: those changed with every build (an overlay change, a counter),
+    // and each one ran the first-load session and the Prepare again.
+    let mut pipeline = vec![here.join("src/pipeline.rs")];
+    let pipeline_dir = here.join("src/pipeline");
+    println!("cargo:rerun-if-changed={}", pipeline_dir.display());
+    files(&pipeline_dir, &mut pipeline);
+    pipeline.sort();
+    let mut key = blake3::Hasher::new();
+    key.update(translator.as_bytes());
+    for path in &pipeline {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let bytes: Vec<u8> = std::fs::read(path).unwrap_or_default().into_iter().filter(|&b| b != 13).collect();
+        key.update(name.as_bytes());
+        key.update(&(bytes.len() as u64).to_le_bytes());
+        key.update(&bytes);
+    }
+    println!("cargo:rustc-env=VICTORY_PREPARE_KEY={}", &key.finalize().to_hex()[..32]);
 }

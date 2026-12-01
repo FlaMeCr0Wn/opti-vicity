@@ -611,6 +611,24 @@ pub(super) fn open_runs_library_on(device: &ID3D12Device1, dir: &std::path::Path
     Some(RunsLibrary::Empty(Seed { library, file, was }))
 }
 
+/// An empty library to be written in place of the runs' in `dir` (one the
+/// host takes), for `places::check_prepared` when it holds no probe of the
+/// list. Whatever opened the runs' file must be dropped first: a mapped
+/// file is not renamed over.
+pub(super) fn empty_runs_library(dir: &std::path::Path) -> Option<Seed> {
+    let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
+    empty_runs_library_on(&device, dir)
+}
+
+/// [`empty_runs_library`] on `device`.
+pub(super) fn empty_runs_library_on(device: &ID3D12Device1, dir: &std::path::Path) -> Option<Seed> {
+    let next = dir.join(NEXT_FILE);
+    let file = if next.exists() { next } else { dir.join(LIBRARY_FILE) };
+    let was = stamp(&file);
+    let library = open(device, Blob::None)?;
+    Some(Seed { library, file, was })
+}
+
 impl Seed {
     /// Writes the library where a run takes its library from, through a
     /// file beside it renamed over it (as [`save`] does): the bytes

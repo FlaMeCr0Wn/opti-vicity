@@ -2190,23 +2190,24 @@ impl State {
     }
 
     fn prepare_for_once(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+        crate::dropwhy::begin();
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
         let Some(p) = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats) else {
-            return false;
+            return crate::dropwhy::missing(self.pipeline as This, Some(&self.target_formats));
         };
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
-            return false;
+            return crate::dropwhy::not(crate::dropwhy::OTHER_KIND);
         }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("a rectangle pipeline drawn with another topology");
         }
         if !self.bind(list, p, false) {
-            return false;
+            return crate::dropwhy::not_with(crate::dropwhy::BIND, self.pipeline as This);
         }
         let l = &list.list;
         #[cfg(feature = "diagnostics")]
@@ -2243,7 +2244,7 @@ impl State {
         if indexed {
             let v = self.index;
             let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
-                return false;
+                return crate::dropwhy::not(crate::dropwhy::INDEX);
             };
             #[cfg(feature = "diagnostics")]
             crate::host::refresh_kind(2);
@@ -2928,7 +2929,7 @@ impl State {
             if writes {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(a, len, pipeline);
-                s.gpu_writes(list, a, len);
+                s.shader_writes(list, a, len);
             }
         };
         if !crate::pipeline::host::bounded_root_srvs() {
@@ -3714,7 +3715,15 @@ impl State {
         static PASSED: AtomicU64 = AtomicU64::new(0);
         let now = crate::host::now_ms();
         let took = now.saturating_sub(PASSED.swap(now, Ordering::Relaxed)).max(1);
-        let most = (4000 / took).clamp(16, 256);
+        // (`took` is since the last pass, of any heap and list: several a
+        // frame, so this was often 256 frames, 17-21 s at our 12-15 frames a
+        // second, and a distant building whose memory had come long before
+        // stayed black until it was near. `VICTORY_TEXTURE_LOOK_MS` counts
+        // by the frame's time instead. Ported from ReVIctory, GPL-3.0-or-later.)
+        let most = match look_ms() {
+            Some(ms) => (ms / look_frame_ms(frame, now)).clamp(1, 256),
+            None => (4000 / took).clamp(16, 256),
+        };
         // What a table entry of a texture a shader samples says.
         let sampled = UsedResource {
             kind: ResourceType::Srv,
@@ -3772,6 +3781,20 @@ impl State {
             crate::stream::DUE[1].store(census[4], Ordering::Relaxed);
         }
 
+        // A frame's runs of the pass (its own and the early ones, not those
+        // before a bake) within `VICTORY_TEXSPK_PASS_MS` together
+        // ([`texspk_pass_ms`]; unset: each run within its own time, as before).
+        let frame_pass = !required && !baking && sync.is_none();
+        let capped = frame_pass && texspk_pass_ms().is_some();
+        let span = match texspk_pass_ms() {
+            Some(cap) if frame_pass => {
+                if PASS_FRAME.swap(frame, Ordering::Relaxed) != frame {
+                    PASS_FRAME_NANOS.store(0, Ordering::Relaxed);
+                }
+                pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
+            }
+            _ => span,
+        };
         let began = std::time::Instant::now();
         if sync.is_none() {
             BAKE_SERVED.store(0, Ordering::Relaxed);
@@ -3782,6 +3805,9 @@ impl State {
             if at_bytes || began.elapsed() > span {
                 let stop = if at_bytes { crate::stream::STOP_BYTES } else { crate::stream::STOP_TIME };
                 crate::stream::STOPS[stop].fetch_add(1, Ordering::Relaxed);
+                if capped && !at_bytes {
+                    TEXSPK_CUT.fetch_add(1, Ordering::Relaxed);
+                }
                 served = false;
                 break;
             }
@@ -4228,6 +4254,9 @@ impl State {
         if sync.is_none() && baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
+        if capped {
+            PASS_FRAME_NANOS.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
         crate::stream::STOPS[crate::stream::PASSES].fetch_add(1, Ordering::Relaxed);
         crate::stream::tick();
         served
@@ -4294,6 +4323,7 @@ impl State {
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::count_as(crate::dropwhy::BUILDER);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why("a stage of the ray-tracing structure builder, which is off".to_owned());
@@ -4307,6 +4337,8 @@ impl State {
                 "a dispatch without a host pipeline dropped"
             );
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::missing(self.pipeline as This, None);
+            crate::dropwhy::count();
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -4323,6 +4355,8 @@ impl State {
         }
         if !self.bind(list, p, true) || (self.planes_due(list) && !self.bind(list, p, true)) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::not_with(crate::dropwhy::BIND, self.pipeline as This);
+            crate::dropwhy::count();
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
             if crate::pipeline::is_builder(self.pipeline as This) {
@@ -4950,6 +4984,7 @@ impl State {
             };
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::count();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -5578,9 +5613,15 @@ impl State {
                     }
                     #[cfg(feature = "diagnostics")]
                     ts.lap(8);
+                    // (Told once per record and recording; with
+                    // `VICTORY_TABLED_REREAD=1` also of a slot the queue
+                    // holds again since: written after its first read.)
                     if let Some(title) = title_first
                         && listed.texture
-                        && listed.tabled != Some((title + k, kind.is_some()))
+                        && (listed.tabled != Some((title + k, kind.is_some()))
+                            || (crate::descriptor::host::tabled_reread()
+                                && kind.is_some()
+                                && host.texture_slot_queued(title + k)))
                     {
                         listed.tabled = Some((title + k, kind.is_some()));
                         host.texture_slot_tabled(title + k, kind.is_some());
@@ -5771,6 +5812,9 @@ impl State {
         // vertices as they are; any other gets its rectangles expanded.
         let rects = self.topology == RECTANGLES && !self.completes_rects();
         let ran = ready && (!rects || self.rectangles(list, vertices, first));
+        if ready && !ran {
+            crate::dropwhy::not(crate::dropwhy::RECTANGLES);
+        }
         if ran {
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if rects {
@@ -5794,6 +5838,7 @@ impl State {
         }
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::count();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -5910,6 +5955,7 @@ impl State {
         let lost = self.topology == RECTANGLES && !self.completes_rects();
         if lost {
             once!("indexed rectangles not drawn");
+            crate::dropwhy::not(crate::dropwhy::RECTANGLES);
         }
         let ran = !lost && self.prepare(list, true);
         if ran {
@@ -5929,6 +5975,7 @@ impl State {
         }
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            crate::dropwhy::count();
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6644,7 +6691,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View, record: u64) {
             if STORES.get() || !write_skip() {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(address, len, 0);
-                shadow.gpu_writes(list, address, len);
+                shadow.shader_writes(list, address, len);
             } else {
                 #[cfg(feature = "diagnostics")]
                 {
@@ -6947,9 +6994,111 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_TEXSPK_PASS_MS`.)
+
+/// The frame [`PASS_FRAME_NANOS`] counts for, and the nanoseconds its runs
+/// of the pass over textures picked by index took ([`texspk_pass_ms`]).
+static PASS_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+static PASS_FRAME_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// Since the start: runs of the pass over textures picked by index that
+/// stopped because the frame's cap ([`texspk_pass_ms`]) was spent, or the
+/// run's own time within it (counted only with the cap on).
+pub(crate) static TEXSPK_CUT: AtomicU64 = AtomicU64::new(0);
+
+/// The milliseconds a frame's runs of the pass over textures picked by index
+/// take together at most (`VICTORY_TEXSPK_PASS_MS=<n>`, 1 to 1000; unset or
+/// 0: each run within `VICTORY_TEXTURE_STAGE_MS` alone, as before). The
+/// slots left wait for the next frame's runs, as those past a run's time do
+/// now; runs before a bake keep their own budget.
+///
+/// (`VICTORY_TEXTURE_LOOK_MS=<ms>`, unset: as before) How often, at least, a
+/// texture slot waiting for its memory is looked at again, in the frame's
+/// time. Without it the gap is "about four seconds counted in passes", but
+/// the pass runs several times a frame, so it came to 256 frames: 17-21 s at
+/// our 12-15 frames a second, the distant buildings black until near while
+/// their memory had come long before. ReVIctory turns 1000 on by default
+/// ("nine in ten slots had their memory long before the look that uploaded
+/// them"). A look at a slot whose memory is away is a lookup in the
+/// runtime's record of its views, no bytes. (Ported from ReVIctory,
+/// GPL-3.0-or-later: `VICTORY_TEXTURE_LOOK_MS`.)
+fn look_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = std::env::var("VICTORY_TEXTURE_LOOK_MS").ok()?.trim().parse::<u64>().ok().filter(|&ms| ms > 0)?;
+        tracing::info!(ms, "texture slots waiting for their memory are looked at at least this often (VICTORY_TEXTURE_LOOK_MS)");
+        Some(ms)
+    })
+}
+
+/// The milliseconds of a frame lately (a running mean), from the pass's
+/// frame number and clock, for [`look_ms`].
+fn look_frame_ms(frame: u64, now: u64) -> u64 {
+    use std::sync::Mutex;
+    static LAST: Mutex<(u64, u64, f64)> = Mutex::new((0, 0, 50.0));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (was_frame, was_ms, mean) = *last;
+    if frame > was_frame {
+        if was_frame != 0 {
+            let each = now.saturating_sub(was_ms) as f64 / (frame - was_frame) as f64;
+            last.2 = mean * 0.9 + each.clamp(1.0, 2000.0) * 0.1;
+        }
+        last.0 = frame;
+        last.1 = now;
+    }
+    (last.2 as u64).max(1)
+}
+
+/// The pass runs several times a frame (its own, and the early one at the
+/// frame's first draw), each within its own time: on a CPU-bound PC every
+/// millisecond it takes is a millisecond of the frame. In Skunk, walking
+/// through the world it took 2.2-2.7 s of each 5 seconds in the stretches
+/// with frames over 50 ms (3,000 uploads a second), and with 8 ms (RTX 4090,
+/// Ryzen 9 7950X3D, DLSS Quality, no frame cap) the mean went from 39.4 to
+/// 47.0 fps. What changes for the picture: a texture picked by index may
+/// show a frame or more later in such a burst (`VICTORY_SHOW_NEW_LATER`
+/// keeps its slot on what it showed meanwhile).
+fn texspk_pass_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_TEXSPK_PASS_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&ms| ms > 0)
+            .map(|ms| ms.min(1000))
+    })
+}
+
+/// Whether the frame's cap on the pass over textures picked by index is on
+/// ([`texspk_pass_ms`]), for the 5-second lines.
+pub(crate) fn texspk_pass_on() -> bool {
+    texspk_pass_ms().is_some()
+}
+
+/// A run's time within the frame's cap of `cap_ms` milliseconds when the
+/// frame's runs took `spent_ns` nanoseconds already: no more than `span`.
+fn pass_span_left(span: std::time::Duration, cap_ms: u64, spent_ns: u64) -> std::time::Duration {
+    let cap = std::time::Duration::from_millis(cap_ms);
+    span.min(cap.saturating_sub(std::time::Duration::from_nanos(spent_ns)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+
+    #[test]
+    fn a_frames_pass_runs_share_the_texspk_cap() {
+        use super::pass_span_left;
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        // The first run of a frame: the run's own time, or the cap if less.
+        assert_eq!(pass_span_left(ms(16), 8, 0), ms(8));
+        assert_eq!(pass_span_left(ms(4), 8, 0), ms(4));
+        // Later runs: what the frame has left.
+        assert_eq!(pass_span_left(ms(16), 8, 5_000_000), ms(3));
+        // Spent: nothing (the run stops at its first slot).
+        assert_eq!(pass_span_left(ms(16), 8, 9_000_000), Duration::ZERO);
+    }
 
     #[test]
     fn staging_budget_scales_with_vram_budget() {

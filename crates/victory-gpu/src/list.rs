@@ -749,14 +749,28 @@ fn new_list(
 fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
     #[cfg(not(windows))]
     let _ = thin;
+    // With `VICTORY_OCCLUSION=host`, tables whose `BeginQuery`/`EndQuery`
+    // run occlusion queries on the host (Skunk's, see `crate::occlusion`).
+    #[cfg(windows)]
+    let occlusion = crate::occlusion::on();
+    #[cfg(not(windows))]
+    let occlusion = false;
     let list = Box::new(List {
-        object: match (crate::device::newer(), thin) {
-            (true, false) => Object::new(&NEWER_LIST_FUNCTIONS),
-            (false, false) => Object::new(&LIST_FUNCTIONS),
+        object: match (crate::device::newer(), thin, occlusion) {
+            (true, false, false) => Object::new(&NEWER_LIST_FUNCTIONS),
+            (false, false, false) => Object::new(&LIST_FUNCTIONS),
             #[cfg(windows)]
-            (true, true) => Object::new(&NEWER_THIN_FUNCTIONS),
+            (true, true, false) => Object::new(&NEWER_THIN_FUNCTIONS),
             #[cfg(windows)]
-            (false, true) => Object::new(&THIN_FUNCTIONS),
+            (false, true, false) => Object::new(&THIN_FUNCTIONS),
+            #[cfg(windows)]
+            (true, false, true) => Object::new(&NEWER_OCCLUSION_LIST_FUNCTIONS),
+            #[cfg(windows)]
+            (false, false, true) => Object::new(&OCCLUSION_LIST_FUNCTIONS),
+            #[cfg(windows)]
+            (true, true, true) => Object::new(&NEWER_OCCLUSION_THIN_FUNCTIONS),
+            #[cfg(windows)]
+            (false, true, true) => Object::new(&OCCLUSION_THIN_FUNCTIONS),
             #[cfg(not(windows))]
             _ => Object::new(&LIST_FUNCTIONS),
         },
@@ -1677,6 +1691,33 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 /// resolved.
 extern "system" fn query_mark(_: This, _heap: This, _kind: u32, _index: u32) {}
 
+// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+
+/// `BeginQuery` of lists made while `VICTORY_OCCLUSION=host` is on (their
+/// tables, [`OCCLUSION_LIST_FUNCTIONS`] and the thin ones): occlusion
+/// queries run on the host ([`crate::occlusion`]). Other lists keep
+/// [`query_mark`], so with the switch off nothing changes.
+pub(crate) extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
+    #[cfg(windows)]
+    if crate::occlusion::on()
+        && let Some(list) = host_list(this)
+    {
+        crate::occlusion::begin(list, heap as usize, kind, index);
+    }
+    let _ = (this, heap, kind, index);
+}
+
+/// See [`begin_query`].
+pub(crate) extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
+    #[cfg(windows)]
+    if crate::occlusion::on()
+        && let Some(list) = host_list(this)
+    {
+        crate::occlusion::end(list, heap as usize, kind, index);
+    }
+    let _ = (this, heap, kind, index);
+}
+
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
 /// each query's result into the buffer once the list has run. Timestamps
 /// (type 2) are the GPU clock then; occlusion counts (0) say a million
@@ -1684,11 +1725,13 @@ extern "system" fn query_mark(_: This, _heap: This, _kind: u32, _index: u32) {}
 /// by a query.
 /// shortcut: no query runs on the host GPU; results are plausible values,
 /// not measured ones (time spans come out as the submission's length).
+/// With `VICTORY_OCCLUSION=host` occlusion queries do run on the host and
+/// are answered with what they measured ([`crate::occlusion`]).
 extern "system" fn resolve_queries(
     this: This,
-    _heap: This,
+    heap: This,
     kind: u32,
-    _first: u32,
+    first: u32,
     count: u32,
     buffer: This,
     offset: u64,
@@ -1715,6 +1758,21 @@ extern "system" fn resolve_queries(
     if end > size {
         return;
     }
+    // (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.) Occlusion
+    // queries the host ran; the old answer is what it falls back to.
+    #[cfg(windows)]
+    if matches!(kind, OCCLUSION | BINARY)
+        && let Written::Value(old) = what
+        && crate::occlusion::on()
+        && let Some(list) = host_list(this)
+    {
+        // SAFETY: inside the buffer, checked above.
+        let at = unsafe { data.add(offset as usize) };
+        if crate::occlusion::resolve(list, heap as usize, kind, first, count, at, old) {
+            return;
+        }
+    }
+    let _ = (heap, first);
     for i in 0..u64::from(count) {
         // Wider results are written as 8-byte pieces.
         for piece in 0..bytes / 8 {
@@ -2585,6 +2643,29 @@ static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 #[cfg(windows)]
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
+
+/// The same four tables with `BeginQuery`/`EndQuery` that run occlusion
+/// queries on the host, for lists made while `VICTORY_OCCLUSION=host` is on
+/// ([`boxed`]): with it off lists keep the tables above, call for call.
+/// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+#[cfg(windows)]
+static OCCLUSION_LIST_FUNCTIONS: Table<160> = Table(with_queries(false));
+#[cfg(windows)]
+static NEWER_OCCLUSION_LIST_FUNCTIONS: Table<160> = Table(with_queries(true));
+#[cfg(windows)]
+static OCCLUSION_THIN_FUNCTIONS: Table<160> = Table(thin::occlusion_table(false));
+#[cfg(windows)]
+static NEWER_OCCLUSION_THIN_FUNCTIONS: Table<160> = Table(thin::occlusion_table(true));
+
+/// [`list_table`] with [`begin_query`] and [`end_query`] in the slots of
+/// `BeginQuery` and `EndQuery`.
+#[cfg(windows)]
+const fn with_queries(newer: bool) -> [*const (); 160] {
+    let mut f = list_table(newer);
+    f[if newer { newer_slot(28) } else { 28 }] = begin_query as *const ();
+    f[if newer { newer_slot(29) } else { 29 }] = end_query as *const ();
+    f
+}
 
 #[cfg(test)]
 mod tests {

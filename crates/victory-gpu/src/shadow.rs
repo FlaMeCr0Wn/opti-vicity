@@ -676,6 +676,11 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             })
             .unwrap_or_default();
         if !ranges.is_empty() {
+            if crate::memclass::on() {
+                for &(a, b) in &ranges {
+                    crate::memclass::add(crate::memclass::SENT, shadow.start as usize + a, b.saturating_sub(a));
+                }
+            }
             out.push((shadow, ranges));
         }
     }
@@ -1510,6 +1515,109 @@ struct Workers {
     more: std::sync::Condvar,
     /// How many jobs there are, for [`spin`].
     there: std::sync::atomic::AtomicUsize,
+    /// How many [`Hot`] stand: while one does, an idle helper waits awake
+    /// ([`passes_hot_us`]).
+    hot: AtomicUsize,
+    /// [`now_us`] of the last job begun or ended, or of the last [`hot`]
+    /// (kept only with [`passes_hot_us`]).
+    busy_at: AtomicU64,
+}
+
+/// Microseconds since the first call (for [`Workers::busy_at`]).
+fn now_us() -> u64 {
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BASE.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+static HOT_US: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// How long the helpers of [`wide`] wait awake for the next pass while a
+/// submission is prepared (`VICTORY_PASSES_HOT=<us>`; `0`, the default:
+/// not at all, as before). (Ported from Skunk, GPL-3.0-or-later:
+/// `VICTORY_PASSES_HOT`.)
+///
+/// A submission's preparing runs a few dozen passes over the helpers (the
+/// refreshes, the snapshots, the merges, the textures), with the submitting
+/// thread's own work between them. Asleep between passes, a helper is woken
+/// in 50 us and more each time, and the first pass of a submission finds
+/// all of them asleep. With the switch the helpers are woken where the
+/// preparing begins ([`hot`], held to its end), so the waking overlaps the
+/// planning before the first pass, and an idle one waits awake for the
+/// next pass instead of sleeping, up to this long after the last work or
+/// the start, giving way to other threads of its core now and then
+/// (`yield_now`). Only when work starts changes, not what is done nor by
+/// whom.
+///
+/// Skunk measured with `1` (the helpers woken at each submission's start,
+/// back asleep soon after; RTX 4090, Ryzen 9 7950X3D, the walking route of
+/// the first boat mission at the 30 fps cap): the longest frame walking went
+/// from 525 to 145 ms, 29.1 to 29.3 fps. Longer values keep cores spinning:
+/// in `wide_tests::pass_overhead` 2000 cut a pass's cost beyond its work
+/// from 18 to 3 us on an idle machine, but with more threads busy than
+/// cores (40 on 32) it grew from 28 to 119 us, the spinning helpers taking
+/// the cores the submitting thread and the title need. On 16 logical
+/// processors keep it small.
+///
+/// Beside `VICTORY_WIDE_SPIN` ([`spin`]): that one keeps every helper awake
+/// a while after each job and the submitting thread at each join, at any
+/// time; this one only while a submission is prepared, and it also wakes
+/// the helpers at the preparing's start. Both can be set; each spins first
+/// for its own time.
+pub(crate) fn passes_hot_us() -> u64 {
+    let v = HOT_US.load(Ordering::Relaxed);
+    if v != u64::MAX {
+        return v;
+    }
+    let v = std::env::var("VICTORY_PASSES_HOT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    if v != 0 {
+        tracing::info!(us = v, "the helpers of passes over several threads kept awake while a submission is prepared (VICTORY_PASSES_HOT)");
+    }
+    HOT_US.store(v, Ordering::Relaxed);
+    v
+}
+
+/// Tests and benchmarks: [`passes_hot_us`] (`None`: as the environment
+/// says).
+#[cfg(test)]
+pub(crate) fn set_passes_hot(hot: Option<u64>) {
+    HOT_US.store(hot.unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// While held, the helpers of [`wide`] are kept awake ([`passes_hot_us`]).
+pub(crate) struct Hot(bool);
+
+/// Keeps the helpers awake for a while ([`passes_hot_us`]): taken where a
+/// submission's preparing begins, dropped where it ends. Nothing without
+/// the switch.
+pub(crate) fn hot() -> Hot {
+    if passes_hot_us() == 0 {
+        return Hot(false);
+    }
+    let workers = workers();
+    workers.busy_at.store(now_us(), Ordering::Relaxed);
+    if workers.hot.fetch_add(1, Ordering::AcqRel) == 0 {
+        // Woken now, they are awake when the first pass comes.
+        let _queue = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        workers.more.notify_all();
+    }
+    Hot(true)
+}
+
+impl Drop for Hot {
+    fn drop(&mut self) {
+        if self.0 {
+            workers().hot.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// With [`hot`]: whether an idle helper is to stay awake (never without
+/// the switch).
+fn stay_awake(workers: &Workers) -> bool {
+    let most = passes_hot_us();
+    most != 0
+        && workers.hot.load(Ordering::Acquire) > 0
+        && now_us().saturating_sub(workers.busy_at.load(Ordering::Relaxed)) < most
 }
 
 /// Waits awake until `there` says so, `VICTORY_WIDE_SPIN` microseconds at
@@ -1541,6 +1649,8 @@ fn workers() -> &'static Workers {
         jobs: Mutex::new(std::collections::VecDeque::new()),
         more: std::sync::Condvar::new(),
         there: std::sync::atomic::AtomicUsize::new(0),
+        hot: AtomicUsize::new(0),
+        busy_at: AtomicU64::new(0),
     });
     STARTED.call_once(|| {
         for i in 0..wide_threads() {
@@ -1548,21 +1658,45 @@ fn workers() -> &'static Workers {
                 crate::cores::keep_helper_on_fast_cores("victory-wide");
                 let workers = WORKERS.get().expect("made above");
                 loop {
-                    let job = {
+                    let job = 'found: loop {
                         // A little while awake first: the next work comes
                         // within microseconds more often than not.
                         spin(|| workers.there.load(Ordering::Acquire) > 0);
+                        // While a submission is prepared: awake until work
+                        // comes (`passes_hot_us`; never without the switch).
+                        let mut turns = 0u32;
+                        while workers.there.load(Ordering::Acquire) == 0 && stay_awake(workers) {
+                            for _ in 0..32 {
+                                std::hint::spin_loop();
+                            }
+                            turns = turns.wrapping_add(1);
+                            if turns % 16 == 0 {
+                                std::thread::yield_now();
+                            }
+                        }
                         let mut jobs = workers.jobs.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
                             if let Some(job) = jobs.pop_front() {
                                 workers.there.fetch_sub(1, Ordering::AcqRel);
-                                break job;
+                                break 'found job;
+                            }
+                            // Woken by `hot`, or still within its time:
+                            // back to waiting awake.
+                            if stay_awake(workers) {
+                                continue 'found;
                             }
                             jobs = workers.more.wait(jobs).unwrap_or_else(|e| e.into_inner());
                         }
                     };
+                    let timed = passes_hot_us() != 0;
+                    if timed {
+                        workers.busy_at.store(now_us(), Ordering::Relaxed);
+                    }
                     let _working = crate::timeline::span("a job for another thread");
                     job();
+                    if timed {
+                        workers.busy_at.store(now_us(), Ordering::Relaxed);
+                    }
                 }
             });
         }
@@ -1856,6 +1990,89 @@ mod wide_tests {
     use super::{Job, PIECE, WIDE_JOB, copy_jobs, find_pieces, wide};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Waits awake `us` microseconds.
+    fn busy(us: u64) {
+        let began = std::time::Instant::now();
+        while (began.elapsed().as_micros() as u64) < us {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// What a pass costs beyond its work (`VICTORY_PASSES_HOT`): passes of
+    /// as many pieces as there are threads, each 20 us of work, with 300 us
+    /// of the submitting thread's own work between them (as between a
+    /// submission's passes), as before (the helpers asleep between passes)
+    /// and with the helpers kept awake. Run with `cargo test --release -p
+    /// victory-gpu --lib -- --ignored --nocapture pass_overhead`;
+    /// `VICTORY_BENCH_LOAD=<n>` keeps n more threads busy beside, as the
+    /// title's are. (Ported from Skunk, GPL-3.0-or-later:
+    /// `VICTORY_PASSES_HOT`.)
+    #[test]
+    #[ignore = "benchmark"]
+    fn pass_overhead() {
+        const WORK: u64 = 20;
+        const PASSES: usize = 400;
+        let pieces = super::wide_threads() + 1;
+        let load: usize = std::env::var("VICTORY_BENCH_LOAD").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy_threads: Vec<_> = (0..load)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut x = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        for i in 0..10_000u64 {
+                            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for (name, hot) in [("as before", 0), ("helpers hot", 2000)] {
+            super::set_passes_hot(Some(hot));
+            let _hot = super::hot();
+            let mut took: Vec<f64> = Vec::with_capacity(PASSES);
+            for _ in 0..PASSES {
+                busy(300);
+                let began = std::time::Instant::now();
+                super::wide_each(pieces, |_| busy(WORK));
+                took.push(began.elapsed().as_secs_f64() * 1e6 - WORK as f64);
+            }
+            took.sort_by(f64::total_cmp);
+            let mean = took.iter().sum::<f64>() / PASSES as f64;
+            println!(
+                "{name} ({load} threads busy beside): {pieces} pieces of {WORK} us on {} threads and this one: beyond the work \
+                 {mean:.1} us a pass in the mean, median {:.1}, p90 {:.1}; for 24 passes {:.2} ms",
+                super::wide_threads(),
+                took[PASSES / 2],
+                took[PASSES * 9 / 10],
+                mean * 24.0 / 1000.0
+            );
+        }
+        super::set_passes_hot(None);
+        stop.store(true, Ordering::Relaxed);
+        busy_threads.into_iter().for_each(|t| t.join().unwrap());
+    }
+
+    /// With the helpers kept awake ([`super::hot`]), every job still runs
+    /// once, and `wide` returns only when all have. (Ported from Skunk,
+    /// GPL-3.0-or-later: `VICTORY_PASSES_HOT`.)
+    #[test]
+    fn hot_helpers_run_every_job() {
+        super::set_passes_hot(Some(2000));
+        let hot = super::hot();
+        for n in [2usize, 3, 7, 40, 1000] {
+            let done = Arc::new(AtomicUsize::new(0));
+            let seen = done.clone();
+            super::wide_each(n, move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+            });
+            assert_eq!(done.load(Ordering::Relaxed), n);
+        }
+        drop(hot);
+        super::set_passes_hot(None);
+    }
 
     /// Every job runs once, however many there are, and `wide` returns
     /// only when all have.
@@ -2177,6 +2394,184 @@ pub(crate) fn write_combined_freed(at: usize, len: usize) {
             to <= at || from >= end
         }
     });
+}
+
+/// (`VICTORY_GPU_RO_SKIP=1`, off by default; ported from VIctory-SandBar and
+/// OP-lite, GPL-3.0-or-later.) Title memory whose console protection lets
+/// the GPU read but not write it (`PAGE_GRAPHICS_READONLY`, `_EXECUTE`,
+/// `_EXECUTE_READ`, without a writable bit), as sorted, joined `[start, end)`.
+///
+/// The title splits one placeholder into parts of different protection and
+/// lays one buffer, with one unordered-access view, over them: in the world a
+/// 174 MiB heap is a 27 MiB constant ring the CPU fills (GPU read only)
+/// followed by GPU-written pools. Declared whole, the ring counts as written
+/// by shaders, so every CPU fill that reads it waits for the flights or goes
+/// to the card steps. Shaders cannot write it on the console: the parts that
+/// are read only are left out of what a view declares
+/// ([`Shadow::shader_writes`]). Explicit copies' destinations are not.
+static GPU_READONLY: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
+
+/// Lowest start and highest end of [`GPU_READONLY`] (both 0 when empty), for
+/// a fast path without the lock.
+static GPU_READONLY_BOUNDS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn gpu_readonly_bounds(all: &[(u64, u64)]) {
+    let (lo, hi) = match (all.first(), all.last()) {
+        (Some(&(first, _)), Some(&(_, last))) => (first, last),
+        _ => (0, 0),
+    };
+    GPU_READONLY_BOUNDS[0].store(lo, Ordering::Relaxed);
+    GPU_READONLY_BOUNDS[1].store(hi, Ordering::Relaxed);
+}
+
+/// Whether views leave the GPU-read-only parts out of what they declare
+/// written (`VICTORY_GPU_RO_SKIP=1`).
+pub(crate) fn gpu_ro_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_GPU_RO_SKIP");
+        if on {
+            tracing::info!(
+                "views leave GPU-read-only title memory out of what shaders write (VICTORY_GPU_RO_SKIP=1, from SandBar)"
+            );
+        }
+        on
+    })
+}
+
+/// Bytes left out so since the last frame-rate line.
+pub(crate) static GPU_RO_LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// The title asked for `[at, at + len)` GPU read only.
+pub fn title_memory_gpu_readonly(at: usize, len: usize) {
+    let start = at as u64;
+    let Some(end) = start.checked_add(len as u64) else {
+        return;
+    };
+    if len == 0 {
+        return;
+    }
+    let mut all = GPU_READONLY.write().unwrap_or_else(|e| e.into_inner());
+    let mut merged = Vec::with_capacity(all.len() + 1);
+    let (mut from, mut to) = (start, end);
+    let mut placed = false;
+    for &(a, b) in all.iter() {
+        if b < from {
+            merged.push((a, b));
+        } else if a > to {
+            if !placed {
+                merged.push((from, to));
+                placed = true;
+            }
+            merged.push((a, b));
+        } else {
+            from = from.min(a);
+            to = to.max(b);
+        }
+    }
+    if !placed {
+        merged.push((from, to));
+    }
+    *all = merged;
+    gpu_readonly_bounds(&all);
+    let count = all.len();
+    drop(all);
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    if TOLD.fetch_add(1, Ordering::Relaxed) < 32 {
+        tracing::info!(
+            start = format_args!("{start:#x}"),
+            len = format_args!("{len:#x}"),
+            regions = count,
+            "GPU-read-only title memory noted (VICTORY_GPU_RO_SKIP={})",
+            u8::from(gpu_ro_skip())
+        );
+    }
+}
+
+/// `[at, at + len)` is no longer GPU read only (asked otherwise, or a new
+/// reservation): taken out of the regions, splitting one that holds it.
+pub fn title_memory_gpu_writable(at: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let start = at as u64;
+    let end = start.saturating_add(len as u64);
+    if GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start || GPU_READONLY_BOUNDS[0].load(Ordering::Relaxed) >= end {
+        return;
+    }
+    let mut all = GPU_READONLY.write().unwrap_or_else(|e| e.into_inner());
+    let mut next = Vec::with_capacity(all.len() + 1);
+    for &(a, b) in all.iter() {
+        if b <= start || a >= end {
+            next.push((a, b));
+        } else {
+            if a < start {
+                next.push((a, start));
+            }
+            if b > end {
+                next.push((end, b));
+            }
+        }
+    }
+    *all = next;
+    gpu_readonly_bounds(&all);
+}
+
+/// Whether a GPU-read-only region ends past `at` (no lock).
+pub(crate) fn has_gpu_readonly_from(at: usize) -> bool {
+    GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) > at as u64
+}
+
+/// The title let go of `[at, at + len)` (`len` 0: the region starting at
+/// `at`, when the allocation's end could not be found).
+pub(crate) fn gpu_readonly_freed(at: usize, len: usize) {
+    let start = at as u64;
+    if GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start {
+        return;
+    }
+    if len != 0 {
+        title_memory_gpu_writable(at, len);
+        return;
+    }
+    let mut all = GPU_READONLY.write().unwrap_or_else(|e| e.into_inner());
+    let before = all.len();
+    all.retain(|&(a, _)| a != start);
+    if all.len() != before {
+        gpu_readonly_bounds(&all);
+    }
+}
+
+/// `[start, start + len)` less the GPU-read-only regions: `None` when none
+/// overlaps it (no allocation), else the parts left, possibly none.
+fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
+    let end = start.saturating_add(len);
+    if len == 0 || GPU_READONLY_BOUNDS[1].load(Ordering::Relaxed) <= start || GPU_READONLY_BOUNDS[0].load(Ordering::Relaxed) >= end {
+        return None;
+    }
+    let all = GPU_READONLY.read().unwrap_or_else(|e| e.into_inner());
+    let mut i = all.partition_point(|&(_, b)| b <= start);
+    if all.get(i).is_none_or(|&(a, _)| a >= end) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut cursor = start;
+    while let Some(&(a, b)) = all.get(i) {
+        if a >= end {
+            break;
+        }
+        if a > cursor {
+            out.push((cursor, a));
+        }
+        cursor = cursor.max(b.min(end));
+        if cursor >= end {
+            break;
+        }
+        i += 1;
+    }
+    if cursor < end {
+        out.push((cursor, end));
+    }
+    Some(out)
 }
 
 /// Whether all of `[start, start + len)` lies in write-combined title memory
@@ -3606,6 +4001,26 @@ impl Shadow {
         list.defer_gpu_write(self, address as usize, len as usize);
     }
 
+    /// Shaders of `list` may write `[address, address + len)` through an
+    /// unordered-access view: [`Shadow::gpu_writes`], less the parts the
+    /// title asked to be GPU read only when `VICTORY_GPU_RO_SKIP=1`
+    /// ([`title_memory_gpu_readonly`]; shaders cannot write those on the
+    /// console). Explicit copies call `gpu_writes` itself. (Ported from
+    /// VIctory-SandBar, GPL-3.0-or-later.)
+    pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        if gpu_ro_skip()
+            && let Some(kept) = writable_subranges(address, len.min(self.left(address)))
+        {
+            let left: u64 = kept.iter().map(|&(a, b)| b - a).sum();
+            GPU_RO_LEFT.fetch_add(len.min(self.left(address)) - left, Ordering::Relaxed);
+            for (a, b) in kept {
+                self.gpu_writes(list, a, b - a);
+            }
+            return;
+        }
+        self.gpu_writes(list, address, len);
+    }
+
     /// Whether all of the copy's title memory was asked for write-combined
     /// ([`title_memory_write_combined`]); found once.
     fn write_combined(&self) -> bool {
@@ -4768,6 +5183,11 @@ impl Shadow {
             crate::knownwrites::verify(self.id, kind, self.start, self.len, from, to, &seen, &compare);
         }
         let runs = by_parts(runs, &again_at, &parts);
+        if crate::memclass::on() {
+            for &(a, b, _) in &runs {
+                crate::memclass::add(crate::memclass::REFRESHED, a, b.saturating_sub(a));
+            }
+        }
         // (Coder W, `VICTORY_REFRESH_STALE=verify`) Today's pages against the stale set's, then
         // the stale pages wholly in the range are current.
         if crate::watch::stalelog::mode() != 0 {
@@ -5398,6 +5818,7 @@ impl Shadow {
     /// Returns the bytes written to title memory.
     pub(crate) fn card_merge(&self, at: usize, gpu: &[u8], title: &mut Vec<u8>) -> usize {
         let start = self.start as usize;
+        crate::memclass::add(crate::memclass::FETCHED, start + at, gpu.len());
         if self.card.is_none() || at + gpu.len() > self.len as usize {
             return 0;
         }
@@ -5460,6 +5881,7 @@ impl Shadow {
     /// memory.
     pub(crate) fn card_merge_relay(&self, at: usize, gpu: &[u8], fetched_after: u64, title: &mut Vec<u8>) -> usize {
         let start = self.start as usize;
+        crate::memclass::add(crate::memclass::FETCHED, start + at, gpu.len());
         let Some(card) = &self.card else {
             return 0;
         };
@@ -6947,5 +7369,58 @@ mod known_writes_tests {
         assert_eq!(ask_runs(&s("x...x..x"), 2), [(0, 0), (4, 7)]);
         assert_eq!(ask_runs(&s("xx"), 0), [(0, 1)]);
         assert_eq!(ask_runs(&s("x.x"), 0), [(0, 0), (2, 2)]);
+    }
+}
+
+/// (`VICTORY_GPU_RO_SKIP`, tests ported from VIctory-SandBar, GPL-3.0-or-later.)
+#[cfg(test)]
+mod gpu_readonly_tests {
+    use super::{gpu_readonly_freed, title_memory_gpu_readonly, title_memory_gpu_writable, writable_subranges};
+
+    /// One buffer over a GPU-read-only ring and GPU-written pools: only the
+    /// pools are left.
+    #[test]
+    fn leaves_out_a_read_only_prefix_and_keeps_the_writable_rest() {
+        let base = 0x7e10_0000_0000usize;
+        let ro = 0x0100_0000usize;
+        let rw = 0x09e0_0000usize;
+        let total = (ro + rw) as u64;
+        title_memory_gpu_readonly(base, ro);
+        title_memory_gpu_writable(base + ro, rw);
+        assert_eq!(writable_subranges(base as u64, total), Some(vec![((base + ro) as u64, base as u64 + total)]));
+        assert_eq!(writable_subranges((base + ro) as u64, rw as u64), None);
+        gpu_readonly_freed(base, ro + rw);
+        assert_eq!(writable_subranges(base as u64, total), None);
+    }
+
+    /// A read-only hole splits a range in two; a range wholly in one keeps
+    /// nothing; ranges beside it take the fast path.
+    #[test]
+    fn splits_around_a_hole_and_keeps_nothing_inside_one() {
+        let base = 0x7e20_0000_0000usize;
+        title_memory_gpu_readonly(base + 0x2_0000, 0x3_0000);
+        assert_eq!(writable_subranges((base + 0x2_0000) as u64, 0x3_0000), Some(vec![]));
+        assert_eq!(
+            writable_subranges(base as u64, 0x8_0000),
+            Some(vec![(base as u64, (base + 0x2_0000) as u64), ((base + 0x5_0000) as u64, (base + 0x8_0000) as u64)])
+        );
+        assert_eq!(writable_subranges(base as u64, 0x2_0000), None);
+        assert_eq!(writable_subranges((base + 0x5_0000) as u64, 0x3_0000), None);
+        gpu_readonly_freed(base + 0x2_0000, 0);
+        assert_eq!(writable_subranges((base + 0x2_0000) as u64, 0x3_0000), None);
+    }
+
+    /// Touching regions join; a writable part cut out of one splits it.
+    #[test]
+    fn joins_and_splits_regions() {
+        let base = 0x7e30_0000_0000usize;
+        title_memory_gpu_readonly(base, 0x2_0000);
+        title_memory_gpu_readonly(base + 0x2_0000, 0x2_0000);
+        title_memory_gpu_readonly(base + 0x3_0000, 0x3_0000);
+        assert_eq!(writable_subranges(base as u64, 0x6_0000), Some(vec![]));
+        title_memory_gpu_writable(base + 0x2_0000, 0x2_0000);
+        assert_eq!(writable_subranges(base as u64, 0x6_0000), Some(vec![((base + 0x2_0000) as u64, (base + 0x4_0000) as u64)]));
+        gpu_readonly_freed(base, 0x6_0000);
+        assert_eq!(writable_subranges(base as u64, 0x6_0000), None);
     }
 }

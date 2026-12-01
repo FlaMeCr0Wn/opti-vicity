@@ -827,6 +827,10 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// An occlusion query's result, from this slot of the host's read-back
+    /// ring (`crate::occlusion`, `VICTORY_OCCLUSION=host`).
+    /// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_OCCLUSION`.)
+    Query(u32),
 }
 
 impl Written {
@@ -843,6 +847,11 @@ impl Written {
                 as_loaded(now, at as usize, gpu_load())
             }
             Written::SystemTimestamp => system_timestamp(),
+            // The list has run: the ring slot holds the measured value.
+            #[cfg(windows)]
+            Written::Query(slot) => crate::occlusion::landed(slot),
+            #[cfg(not(windows))]
+            Written::Query(_) => 0,
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);
