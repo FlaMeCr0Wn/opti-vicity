@@ -419,7 +419,7 @@
           <select class="sm" data-set="framegen">
             <option value="0" data-en="Off">Desligada</option><option value="amd" data-en="AMD FSR 3 (2x, any card)">AMD FSR 3 (2x, qualquer placa)</option>
             <option value="2">DLSS 2x (RTX 40/50)</option><option value="3">DLSS 3x (RTX 50)</option><option value="4">DLSS 4x (RTX 50)</option><option value="5">DLSS 5x (RTX 50)</option><option value="6">DLSS 6x (RTX 50)</option></select></div>
-        <div class="row"><div class="t"><b data-en="Performance panel (F10)">Painel de desempenho (F10)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
+        <div class="row"><div class="t"><b data-en="Performance panel (F10: style, then hidden)">Painel de desempenho (F10: estilo, depois oculta)</b><span data-en="fps, memory and the texture queue over the game">fps, memória e fila de texturas por cima do jogo</span></div>
           <button class="sw" data-set="overlay" aria-label="Overlay"></button></div>
       </div>
       <div class="sec" id="s-sh"><h3>Shaders</h3><p class="lead" data-en="Preparing before playing avoids the long stalls the first time you reach each area. The first time on a PC it is done in full, once.">Preparar antes de jogar evita os travamentos longos na primeira vez em cada área. Na primeira vez num PC, é feito por completo, uma vez só.</p>
@@ -658,8 +658,8 @@ function renderMeter(){
     meter(W ? W.text : L('Preparando…','Preparing…'), W && !W.indet ? W.pct : null,
       {indet: !W || W.indet, count: W && W.count, eta: W && W.eta, step, note: FR ? L('Só desta vez · se parar, continua de onde parou','Only this once · if stopped, it goes on where it stopped') : ''});
   }
-  else if (S.busy === 'running') meter(dot('ok') + L('Jogo aberto · F1: opções · F10: painel','Game running · F1: options · F10: panel'), li && li.pct, {hide: !li});
-  else if (S.firstRun) meter(L('Primeira vez neste PC: tudo é preparado antes de abrir, uma vez só','First time on this PC: everything is prepared before it starts, only once'), null);
+  else if (S.busy === 'running') meter(dot('ok') + L('Jogo aberto · F1: opções · F10: painel (estilo, depois oculta)','Game running · F1: options · F10: panel (style, then hidden)'), li && li.pct, {hide: !li});
+  else if (S.firstRun) meter(L('Primeira vez desta versão: o mundo é carregado uma vez e tudo é preparado antes de abrir','First time for this version: the world is loaded once and everything is prepared before it starts'), null);
   else if (S.firstSession) meter(L('Primeira sessão: o jogo anota os shaders que usa','First session: the game writes down the shaders it uses'), 0);
   else if (!li) meter(S.counting ? L('Contando shaders prontos…','Counting ready shaders…') : L('Shaders: estado desconhecido','Shaders: status unknown'), null, {indet: S.counting, hide: !S.counting});
   else if (li.left < 1000) meter(`${L('Shaders prontos','Shaders ready')} · ${num(li.done)} ${L('de','of')} ${num(li.known)}`, 100, {ok: true});
@@ -695,6 +695,7 @@ function prepBtn(){
 // phases come (FR: started from here, STEP: the step reached).
 let FR = false, STEP = 0;
 const STEPS = [
+  ['Entrar no jogo uma vez (ele prepara e reinicia sozinho)', 'Enter the game once (it prepares and restarts by itself)', /mundo uma vez|world once/, 'o jogo reinicia sozinho|the game restarts by itself'],
   ['Traduzir os shaders do jogo', "Translate the game's shaders", /Traduzindo|Translating/, ''],
   ['Compilar todos os pipelines', 'Compile every pipeline', /todos os shaders|every shader|Compilando|Compiling/, 'o mais demorado|the longest'],
   ['Carregar os arquivos do jogo na memória', "Load the game's files into memory", /arquivos|game's files/, ''],
@@ -732,7 +733,7 @@ const KEYS_GAME = [
 ];
 const KEYS_OPTI = [
   [[['F1']], 'Opções do opti vicity (upscaler, frame generation…)', 'opti vicity options (upscaler, frame generation…)'],
-  [[['F10']], 'Mostra ou esconde o painel de desempenho', 'Shows or hides the performance panel'],
+  [[['F10']], 'Troca o estilo do painel (caixa ou barra) e, no segundo toque, esconde', 'Switches the panel style (box or bar), and hides it on the second press'],
   [[['F8']], 'Marca um momento no log', 'Marks a moment in the log', 'Só no modo diagnóstico', 'Diagnostic mode only'],
 ];
 function keyRows(rows){

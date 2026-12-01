@@ -82,6 +82,8 @@ mod pool;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
 #[cfg(windows)]
+pub mod prime; // VICTORY_PRIME=1: the first-load session (black screen, ends itself)
+#[cfg(windows)]
 mod primitive;
 pub mod query;
 pub mod queue;

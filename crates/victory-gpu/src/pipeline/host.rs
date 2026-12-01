@@ -805,6 +805,7 @@ impl HostPipeline {
                 }
             };
             tracing::info!(?shaders, "host pipeline");
+            crate::prime::pipeline_made();
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: true,
@@ -858,6 +859,7 @@ impl HostPipeline {
                 }
             };
             tracing::info!(?shaders, "host mesh pipeline");
+            crate::prime::pipeline_made();
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
                 compute: false,
@@ -970,6 +972,7 @@ impl HostPipeline {
             }
         };
         tracing::info!(?shaders, "host pipeline");
+        crate::prime::pipeline_made();
         crate::host::name(&pso, || format!("{shaders:?}"));
         tracing::debug!(
             ?shaders,

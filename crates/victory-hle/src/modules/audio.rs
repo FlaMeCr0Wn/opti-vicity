@@ -931,7 +931,174 @@ pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     S_OK
 }
 
+/// The first-load session (`VICTORY_PRIME=1`) silences the title once it has
+/// taken over (the world is drawn, `victory_gpu::prime::blocking`), without
+/// changing how it runs: the title mixes and hands over its buffers as
+/// always, at the same pace, and each one goes to the device marked as
+/// silence. The title reaches WASAPI through COM on its own (above), so the
+/// mark is put on by the host's render client itself: `ReleaseBuffer` in its
+/// method table, one table for every shared-mode stream in the process
+/// (XAudio2's included), gets `AUDCLNT_BUFFERFLAGS_SILENT` added. Neither the
+/// session's volume nor its mute is touched: Windows keeps those per program
+/// across runs, and the normal run after this one would start silent.
+#[cfg(windows)]
+mod silence {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    type Hresult = i32;
+    type Release = unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    const CLSID_MM_DEVICE_ENUMERATOR: Guid =
+        Guid(0xBCDE_0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
+    const IID_IMM_DEVICE_ENUMERATOR: Guid =
+        Guid(0xA956_64D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
+    const IID_IAUDIO_CLIENT: Guid =
+        Guid(0x1CB9_AD4C, 0xDBFA, 0x4C32, [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2]);
+    const IID_IAUDIO_RENDER_CLIENT: Guid =
+        Guid(0xF294_ACFC, 0x3146, 0x4483, [0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2]);
+    const CLSCTX_ALL: u32 = 0x17;
+    const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x2;
+    /// Our own stream leaves no volume setting behind.
+    const AUDCLNT_STREAMFLAGS_NOPERSIST: u32 = 0x0008_0000;
+    /// `IAudioRenderClient::ReleaseBuffer`: after `IUnknown`'s three and `GetBuffer`.
+    const RELEASE_BUFFER: usize = 4;
+
+    /// The host's own `ReleaseBuffer`.
+    static HOST: AtomicUsize = AtomicUsize::new(0);
+    static SAID: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn release_buffer(this: *mut c_void, frames: u32, flags: u32) -> Hresult {
+        let flags = if victory_gpu::prime::blocking() {
+            if !SAID.swap(true, Relaxed) {
+                tracing::info!("first-load session: the title's sound is silenced from here on");
+            }
+            flags | AUDCLNT_BUFFERFLAGS_SILENT
+        } else {
+            flags
+        };
+        // SAFETY: the host's function this one stands in for, set before
+        // the table pointed here, with the caller's own arguments.
+        unsafe {
+            let host: Release = std::mem::transmute::<usize, Release>(HOST.load(Relaxed));
+            host(this, frames, flags)
+        }
+    }
+
+    /// Method `index` of the COM object `this`.
+    ///
+    /// # Safety
+    /// `this` is a live COM object whose table has that method with type `F`.
+    unsafe fn method<F: Copy>(this: *mut c_void, index: usize) -> F {
+        // SAFETY: as the caller promises.
+        unsafe {
+            let table = *this.cast::<*const usize>();
+            std::mem::transmute_copy::<usize, F>(&*table.add(index))
+        }
+    }
+
+    /// # Safety
+    /// `this` is a live COM object or null.
+    unsafe fn release(this: *mut c_void) {
+        if !this.is_null() {
+            // SAFETY: `IUnknown::Release`, as the caller promises.
+            unsafe { method::<unsafe extern "system" fn(*mut c_void) -> u32>(this, 2)(this) };
+        }
+    }
+
+    /// Makes a stream of our own on the default output (never started) to
+    /// reach the render client's method table, and points its
+    /// `ReleaseBuffer` at [`release_buffer`].
+    fn patch() -> Result<(), String> {
+        let find = |name: &str| crate::host::function("ole32.dll", name).ok_or(format!("no {name}"));
+        type Init = unsafe extern "system" fn(*const c_void, u32) -> Hresult;
+        type Create = unsafe extern "system" fn(*const Guid, *mut c_void, u32, *const Guid, *mut *mut c_void) -> Hresult;
+        type Free = unsafe extern "system" fn(*mut c_void);
+        // SAFETY: the host's COM functions by their documented types, on
+        // this thread of ours; each object is released once, after use; the
+        // table entry is written with its page made writable, and the
+        // module that owns it pinned so that it stays.
+        unsafe {
+            let init: Init = std::mem::transmute::<usize, Init>(find("CoInitializeEx")?);
+            let create: Create = std::mem::transmute::<usize, Create>(find("CoCreateInstance")?);
+            let free: Free = std::mem::transmute::<usize, Free>(find("CoTaskMemFree")?);
+            // Multithreaded, and never left: this thread ends with it.
+            init(std::ptr::null(), 0);
+            let check = |hr: Hresult, what: &str| if hr < 0 { Err(format!("{what}: {hr:#010x}")) } else { Ok(()) };
+            let mut enumerator = std::ptr::null_mut();
+            check(create(&CLSID_MM_DEVICE_ENUMERATOR, std::ptr::null_mut(), CLSCTX_ALL, &IID_IMM_DEVICE_ENUMERATOR, &mut enumerator), "device enumerator")?;
+            let mut device = std::ptr::null_mut();
+            type DefaultEndpoint = unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> Hresult;
+            let hr = method::<DefaultEndpoint>(enumerator, 4)(enumerator, 0, 0, &mut device);
+            release(enumerator);
+            check(hr, "default output")?;
+            let mut client = std::ptr::null_mut();
+            type Activate = unsafe extern "system" fn(*mut c_void, *const Guid, u32, *mut c_void, *mut *mut c_void) -> Hresult;
+            let hr = method::<Activate>(device, 3)(device, &IID_IAUDIO_CLIENT, CLSCTX_ALL, std::ptr::null_mut(), &mut client);
+            release(device);
+            check(hr, "audio client")?;
+            let result = (|| {
+                let mut format = std::ptr::null_mut();
+                type MixFormat = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult;
+                check(method::<MixFormat>(client, 8)(client, &mut format), "mix format")?;
+                type Initialize = unsafe extern "system" fn(*mut c_void, i32, u32, i64, i64, *const c_void, *const Guid) -> Hresult;
+                let hr = method::<Initialize>(client, 3)(client, 0, AUDCLNT_STREAMFLAGS_NOPERSIST, 10_000_000, 0, format, std::ptr::null());
+                free(format);
+                check(hr, "stream")?;
+                let mut render = std::ptr::null_mut();
+                type Service = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> Hresult;
+                check(method::<Service>(client, 14)(client, &IID_IAUDIO_RENDER_CLIENT, &mut render), "render client")?;
+                let slot = (*render.cast::<*mut usize>()).add(RELEASE_BUFFER);
+                let host = *slot;
+                if host != release_buffer as *const () as usize {
+                    use windows_sys::Win32::System::LibraryLoader::{
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+                    };
+                    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+                    let mut module = std::ptr::null_mut();
+                    GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                        host as *const u16,
+                        &mut module,
+                    );
+                    let mut was = 0;
+                    if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut was) == 0 {
+                        release(render);
+                        return Err("the render client's table stays read-only".into());
+                    }
+                    HOST.store(host, Relaxed);
+                    std::ptr::write_volatile(slot, release_buffer as *const () as usize);
+                    VirtualProtect(slot.cast(), size_of::<usize>(), was, &mut was);
+                }
+                release(render);
+                Ok(())
+            })();
+            release(client);
+            result
+        }
+    }
+
+    /// With `VICTORY_PRIME=1`, sets the silence up on a thread of its own.
+    pub(super) fn start() {
+        if !victory_gpu::prime::on() {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("victory-prime-silence".into()).spawn(|| match patch() {
+            Ok(()) => tracing::info!("first-load session: the title's sound will be silenced once the world is drawn"),
+            Err(e) => tracing::warn!(error = %e, "first-load session: the title's sound cannot be silenced"),
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "first-load session: the title's sound cannot be silenced");
+        }
+    }
+}
+
 pub(crate) fn module() -> HleModule {
+    #[cfg(windows)]
+    silence::start();
     HleModule {
         name: "audio",
         dlls: &["acphal.dll"],

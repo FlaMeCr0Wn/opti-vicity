@@ -161,6 +161,7 @@ impl Shader {
                     }
                 }
                 if let Ok(t) = &done {
+                    crate::prime::shader_translated();
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 }

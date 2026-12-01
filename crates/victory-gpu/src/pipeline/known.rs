@@ -124,9 +124,20 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     book.added += 1;
 }
 
+/// One write at a time, so that [`flush_now`] returns only once a write the
+/// book's own thread had begun is on disk too.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Writes what was noted now, as the book's thread does every 2 s: for the
+/// first-load session's end (`crate::prime`), which ends the process next.
+pub(crate) fn flush_now() {
+    flush();
+}
+
 /// Writes what was noted.
 fn flush() {
     let Some(Some(book)) = BOOK.get() else { return };
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, new, added) = {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         if book.added == 0 {

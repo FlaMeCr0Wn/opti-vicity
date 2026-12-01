@@ -36,9 +36,12 @@ pub(crate) fn t(pt: &'static str, en: &'static str) -> &'static str {
 static HELD_AT_CLOSE: AtomicBool = AtomicBool::new(false);
 
 /// The title sees no keyboard and no mouse: the menu is shown, or a key that
-/// closed it is still down.
+/// closed it is still down, or the first-load session (`VICTORY_PRIME=1`,
+/// `crate::prime`) has taken over once the world is drawn. The scripted
+/// inputs (`VICTORY_AUTO_INPUT`, `VICTORY_AUTO_A`, `VICTORY_KEYS`) are added
+/// by the input module after this check, so they still reach the title.
 pub fn input_blocked() -> bool {
-    if crate::SETTINGS_MENU_OPEN.load(Relaxed) {
+    if crate::SETTINGS_MENU_OPEN.load(Relaxed) || crate::prime::blocking() {
         return true;
     }
     if HELD_AT_CLOSE.load(Relaxed) {
@@ -91,8 +94,13 @@ fn items() -> Vec<Item> {
         Item { key: "series_x", label: t("Console", "Console"), values: owned(&[("0", "SERIES S"), ("1", "SERIES X")]) },
         Item {
             key: "overlay",
-            label: t("Painel de desempenho (F10)", "Performance panel (F10)"),
+            label: t("Painel de desempenho (F10: estilo, depois oculta)", "Performance panel (F10: style, then hidden)"),
             values: owned(&[("1", t("LIGADO", "ON")), ("0", t("DESLIGADO", "OFF"))]),
+        },
+        Item {
+            key: "overlay_style",
+            label: t("Estilo do painel", "Panel style"),
+            values: owned(&[("panel", t("CAIXA NO CANTO", "BOX IN THE CORNER")), ("bar", t("BARRA NO TOPO", "BAR AT THE TOP"))]),
         },
     ]
 }
@@ -129,6 +137,7 @@ fn started_value(key: &str) -> String {
             .unwrap_or_else(|| "quality".into()),
         "series_x" => if crate::console::current() == crate::console::Console::SeriesX { "1" } else { "0" }.into(),
         "overlay" => if var("VICTORY_OVERLAY").as_deref() == Some("0") { "0" } else { "1" }.into(),
+        "overlay_style" => if var("VICTORY_OVERLAY_STYLE").as_deref() == Some("bar") { "bar" } else { "panel" }.into(),
         _ => String::new(),
     }
 }
@@ -174,7 +183,7 @@ impl Menu {
 
     pub fn live(&self, i: usize) -> bool {
         match self.items[i].key {
-            "overlay" => true,
+            "overlay" | "overlay_style" => true,
             "framegen" => framegen_live(&self.values[i]) && framegen_live(&self.started[i]),
             _ => false,
         }
@@ -198,6 +207,7 @@ impl Menu {
         let value = self.values[i].as_str();
         match self.items[i].key {
             "overlay" => crate::overlay::set_visible(value != "0"),
+            "overlay_style" => crate::overlay::set_bar(value == "bar"),
             "framegen" if framegen_live(value) => match value {
                 "amd" => crate::framegen::set_enabled(true),
                 "0" => {
@@ -314,8 +324,12 @@ impl Menu {
 pub(crate) const WATCHED: [u16; 7] = [0x70, 0x26, 0x28, 0x25, 0x27, 0x0d, 0x1b];
 
 /// Keys newly pressed (by the overlay thread's poll): returns whether the
-/// menu changed (to draw it again).
+/// menu changed (to draw it again). Nothing in the first-load session
+/// (`VICTORY_PRIME=1`): F1 does not open the menu over its black screen.
 pub(crate) fn pressed(keys: &[u16]) -> bool {
+    if crate::prime::on() {
+        return false;
+    }
     let mut menu = MENU.lock().unwrap_or_else(|e| e.into_inner());
     let menu = menu.get_or_insert_with(Menu::new);
     let mut changed = false;
@@ -326,9 +340,9 @@ pub(crate) fn pressed(keys: &[u16]) -> bool {
 }
 
 /// `VICTORY_MENU_OPEN=1`: shown from the start (to look at it in a run
-/// nobody presses keys in).
+/// nobody presses keys in); never in the first-load session.
 pub(crate) fn open_at_start() {
-    if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
+    if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") && !crate::prime::on() {
         crate::SETTINGS_MENU_OPEN.store(true, Relaxed);
     }
 }

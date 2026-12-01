@@ -28,6 +28,9 @@ pub struct Config {
     pub game: Option<PathBuf>,
     pub series_x: bool,
     pub overlay: bool,
+    /// The overlay's look: "panel" (the box at the top-left) or "bar" (one line
+    /// across the top, the frame rate large at its left; `VICTORY_OVERLAY_STYLE=bar`).
+    pub overlay_style: String,
     /// An 8 GB card: the top texture level is dropped (`VICTORY_TEXTURE_MIP_DROP=1`).
     pub small_card: bool,
     /// Mouse look speed (`VICTORY_MOUSE`; 0 = the mouse is left alone).
@@ -56,6 +59,7 @@ impl Default for Config {
             game: None,
             series_x: false,
             overlay: true,
+            overlay_style: "panel".into(),
             small_card: false,
             mouse: 1.0,
             diagnostic: false,
@@ -83,6 +87,7 @@ impl Config {
                 "game" if !value.is_empty() => cfg.game = Some(PathBuf::from(value)),
                 "series_x" => cfg.series_x = on,
                 "overlay" => cfg.overlay = on,
+                "overlay_style" if !value.is_empty() => cfg.overlay_style = value.to_ascii_lowercase(),
                 "small_card" => cfg.small_card = on,
                 "mouse" => cfg.mouse = value.parse().unwrap_or(1.0),
                 "diagnostic" => cfg.diagnostic = on,
@@ -103,9 +108,10 @@ impl Config {
             .map(|g| g.display().to_string())
             .unwrap_or_default();
         let text = format!(
-            "game={game}\nseries_x={}\noverlay={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\n",
+            "game={game}\nseries_x={}\noverlay={}\noverlay_style={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\n",
             u8::from(self.series_x),
             u8::from(self.overlay),
+            self.overlay_style,
             u8::from(self.small_card),
             self.mouse,
             u8::from(self.diagnostic),
@@ -334,6 +340,9 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     set.push(("VICTORY_MOUSE".into(), format!("{}", cfg.mouse)));
     if !cfg.overlay {
         set.push(("VICTORY_OVERLAY".into(), "0".into()));
+    }
+    if cfg.overlay_style == "bar" {
+        set.push(("VICTORY_OVERLAY_STYLE".into(), "bar".into()));
     }
     set.extend(upscaling(cfg));
     // The F1 menu writes its choices into the launcher's settings, and "save

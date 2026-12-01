@@ -69,6 +69,22 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         if first {
             crate::preload::seed_book(&plan.cache);
         }
+        // A new engine, or no book yet: the world is loaded once behind a
+        // black screen first ([`prime`]), so that the preparation has the
+        // book of what it draws and the game starts already prepared.
+        if first && plan.run {
+            let ended = prime(&plan, &post);
+            if STOPPED.load(Ordering::Relaxed) {
+                post(Event::Failed(STOPPED_TEXT.into()));
+                return;
+            }
+            // The player closed it before the end: nothing more this time (the
+            // first run stays to do, so the next Play loads the world again).
+            if let Primed::Closed(code) = ended {
+                post(Event::Exited(code, None));
+                return;
+            }
+        }
         // A session wrote pipelines never compiled (new areas, missions):
         // only those are compiled before the game starts (`warm` keeps what
         // it made, `warm-done.txt`), so they do not stall it either.
@@ -302,6 +318,79 @@ fn progress(line: &str) -> Option<(u64, u64)> {
     let rest = line.strip_prefix("progress ")?;
     let (done, total) = rest.split_once(" of ")?;
     Some((done.trim().parse().ok()?, total.trim().parse().ok()?))
+}
+
+/// The engine's exit code at the end of the first-load session
+/// (`victory_gpu::prime`): the world loaded and the session went quiet.
+const PRIME_DONE: i32 = 83;
+
+/// How the first-load session ended.
+enum Primed {
+    /// By itself (or it could not start): the first run goes on.
+    Done,
+    /// The player closed the game first: the first run stops here.
+    Closed(Option<i32>),
+}
+
+/// The first-load session, before the first run's preparation: the game is
+/// started once with `VICTORY_PRIME=1`. The player passes the start screens
+/// and loads the save (a banner says so); once the world is there the engine
+/// takes over: a black screen with the progress over it, no sound, no
+/// keyboard, mouse or controller, and it ends itself once nothing new has
+/// come for a while. Its saves are a copy ([`crate::saves::Saves::copy_into`]),
+/// so an autosave never reaches the real ones; its pipelines and the book
+/// of what it drew stay in the cache for the preparation after it. (Draws wait for
+/// pipelines as in play: the player sees the start screens.) The first
+/// run goes on if it ended by itself or could not start; if the player closed
+/// the game first, it stops there and the next Play loads the world again.
+fn prime(plan: &Plan, post: &impl Fn(Event)) -> Primed {
+    post(Event::Phase(
+        t(
+            "Carregando o mundo uma vez para preparar o jogo · entre no jogo",
+            "Loading the world once to prepare the game · enter the game",
+        )
+        .into(),
+    ));
+    post(Event::Progress { done: 0, total: 0 });
+    let saves = crate::saves::Saves::for_game(&plan.game);
+    let data = settings::local_dir().join("prime-data");
+    if let Err(why) = saves.adopt().and_then(|_| saves.copy_into(&data)) {
+        post(Event::Phase(format!("{} {why}", t("Primeira carregada pulada:", "First load skipped:"))));
+        return Primed::Done;
+    }
+    let log_path = settings::logs_dir().join("prime.log");
+    let mut cmd = engine(plan);
+    cmd.env("VICTORY_PRIME", "1")
+        .env("VICTORY_DATA_DIR", &data)
+        .arg("run")
+        .arg(plan.game.join(settings::TITLE_EXE))
+        .arg("--execute")
+        .args(["--console", if plan.cfg.series_x { "series-x" } else { "series-s" }]);
+    match std::fs::File::create(&log_path) {
+        Ok(log) => {
+            cmd.stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()));
+            cmd.stderr(Stdio::from(log));
+        }
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            post(Event::Phase(format!("{} {e}", t("Primeira carregada pulada:", "First load skipped:"))));
+            return Primed::Done;
+        }
+    };
+    // Stop ends it as it ends a preparing step.
+    STEP_PID.store(child.id(), Ordering::Relaxed);
+    let code = child.wait().ok().and_then(|s| s.code());
+    STEP_PID.store(0, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&data);
+    if STOPPED.load(Ordering::Relaxed) || code == Some(PRIME_DONE) {
+        return Primed::Done;
+    }
+    Primed::Closed(code)
 }
 
 fn run(plan: &Plan, post: &impl Fn(Event)) {

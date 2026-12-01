@@ -1,0 +1,412 @@
+//! The first-load session (`VICTORY_PRIME=1`): the launcher starts the game
+//! this way the first time a new engine runs or when there is no shader book.
+//! The player gets through the title's start screens and into their world
+//! as usual (a banner at the top of the game window, `crate::overlay`, says
+//! what is going on); once the world is drawn the session takes over: the
+//! picture is covered by a black screen with the session's progress, the
+//! title gets no player input ([`crate::menu::input_blocked`], and a resting
+//! pad for real controllers) and its sound is silenced (`victory-hle`'s audio
+//! module), until it has compiled what the world asked for. The scripted
+//! presses (`VICTORY_AUTO_INPUT`, `VICTORY_AUTO_A`) reach the title all the
+//! same. F1 and F10 do nothing for the whole session.
+//!
+//! A watcher thread, started by the first [`on`] that finds the switch set,
+//! follows the session through its phases:
+//!
+//! * loading (start screens, menus and loading), until the presented frames
+//!   draw `VICTORY_PRIME_WORLD_DRAWS` (default 2000) or more a frame for 10 s
+//!   in a row: the world is drawn. No time limit: the player may sit in the
+//!   menus, and closing the game just ends the session (the launcher sees
+//!   that);
+//! * world and settling ([`blocking`] from here on), until for
+//!   `VICTORY_PRIME_QUIET_S` (default 20) seconds no shader was translated,
+//!   no host pipeline was made and none waits to be made;
+//! * done: the pipeline library is saved, the shader book written, and the
+//!   process ends with [`DONE_CODE`], on which the launcher compiles
+//!   everything and starts the game as usual.
+//!
+//! `VICTORY_PRIME_MAX_S` (default 300) caps the time from the world drawn to
+//! the end: a world that never gets quiet ends the session with
+//! [`DONE_CODE`] all the same.
+//!
+//! With the switch unset nothing here runs and nothing else changes.
+
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The exit code of the session's end: the world was drawn and (unless
+/// `VICTORY_PRIME_MAX_S` came first) everything it asked for was made.
+pub const DONE_CODE: u32 = 83;
+
+/// `VICTORY_PRIME=1`: this run is the first-load session. Read once; the
+/// first read that finds it set logs it and starts the watcher.
+pub fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_PRIME").is_some_and(|v| v == "1");
+        if on {
+            let rules = Rules::from_env();
+            tracing::info!(
+                world_draws = rules.world_draws,
+                quiet_s = rules.quiet,
+                max_s = rules.max,
+                "first-load session (VICTORY_PRIME=1): the player enters the world; from there a black screen, \
+                 no sound and no player input until nothing is left to compile, then the game ends itself"
+            );
+            START.get_or_init(Instant::now);
+            let spawned = std::thread::Builder::new().name("victory-prime".into()).spawn(move || watch(rules));
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "first-load session: watcher not started; it will not end itself");
+            }
+        }
+        on
+    })
+}
+
+/// The session has taken over (the world is drawn): black screen, no player
+/// input, no sound. False without `VICTORY_PRIME=1`.
+pub fn blocking() -> bool {
+    on() && PHASE.load(Relaxed) != Phase::Loading as u8
+}
+
+/// Where the session is, as the overlay shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum Phase {
+    /// The player is on the start screens or the title is loading: the
+    /// world is not drawn yet.
+    Loading,
+    /// The world is drawn and the title is still translating shaders or
+    /// making pipelines (something in the last [`BUSY_S`] seconds).
+    World,
+    /// The world is drawn and nothing has been made for a while: counting
+    /// towards `VICTORY_PRIME_QUIET_S`.
+    Settling,
+    /// Saving, then the process ends.
+    Done,
+}
+
+/// The session's start (the first [`on`] that found the switch set).
+static START: OnceLock<Instant> = OnceLock::new();
+/// Shaders translated and host pipelines made since the start.
+static TRANSLATED: AtomicU64 = AtomicU64::new(0);
+static MADE: AtomicU64 = AtomicU64::new(0);
+/// Milliseconds after the start of the last translation or pipeline made.
+static LAST_MS: AtomicU64 = AtomicU64::new(0);
+static PHASE: AtomicU8 = AtomicU8::new(Phase::Loading as u8);
+/// Each second's draws per presented frame, with its time (seconds after the
+/// start), from the present path's meter (`overlay::set_frame`).
+static DRAWS: Mutex<Vec<(f64, f64)>> = Mutex::new(Vec::new());
+
+fn since_start() -> Duration {
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// A shader was translated (`Shader::translated`).
+pub(crate) fn shader_translated() {
+    if !on() {
+        return;
+    }
+    TRANSLATED.fetch_add(1, Relaxed);
+    LAST_MS.fetch_max(since_start().as_millis() as u64, Relaxed);
+}
+
+/// A host pipeline was made, compiled or loaded from the library
+/// (`HostPipeline::new`).
+pub(crate) fn pipeline_made() {
+    if !on() {
+        return;
+    }
+    MADE.fetch_add(1, Relaxed);
+    LAST_MS.fetch_max(since_start().as_millis() as u64, Relaxed);
+}
+
+/// The present path's meter, once a second: the last second's draws per
+/// presented frame.
+pub(crate) fn frame(draws: f64) {
+    if !on() {
+        return;
+    }
+    let at = since_start().as_secs_f64();
+    DRAWS.lock().unwrap_or_else(|e| e.into_inner()).push((at, draws));
+}
+
+/// What the black screen shows.
+pub(crate) struct Shown {
+    pub phase: Phase,
+    /// Since the session's start.
+    pub elapsed: Duration,
+    pub translated: u64,
+    pub made: u64,
+    pub waiting: u64,
+}
+
+pub(crate) fn shown() -> Shown {
+    let phase = match PHASE.load(Relaxed) {
+        1 => Phase::World,
+        2 => Phase::Settling,
+        3 => Phase::Done,
+        _ => Phase::Loading,
+    };
+    Shown {
+        phase,
+        elapsed: since_start(),
+        translated: TRANSLATED.load(Relaxed),
+        made: MADE.load(Relaxed),
+        waiting: crate::pipeline::making(),
+    }
+}
+
+/// The session's limits, from the switches.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rules {
+    /// Draws per frame that mean the world is drawn.
+    pub world_draws: f64,
+    /// For this many seconds in a row.
+    pub world_hold: f64,
+    /// Seconds with nothing made that end the session.
+    pub quiet: f64,
+    /// Seconds after the world is drawn that end it whatever happens.
+    pub max: f64,
+}
+
+impl Rules {
+    fn from_env() -> Rules {
+        let number = |name: &str, default: f64| {
+            std::env::var(name).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(default)
+        };
+        Rules {
+            world_draws: number("VICTORY_PRIME_WORLD_DRAWS", 2000.0),
+            world_hold: WORLD_HOLD_S,
+            quiet: number("VICTORY_PRIME_QUIET_S", 20.0),
+            max: number("VICTORY_PRIME_MAX_S", 300.0),
+        }
+    }
+}
+
+/// Seconds in a row of world-sized frames that mean the world is drawn.
+const WORLD_HOLD_S: f64 = 10.0;
+/// The span of one meter sample: the second before it.
+const SAMPLE_S: f64 = 1.0;
+/// A longer gap between two samples (no frame presented for that long: a
+/// loading stall) breaks a run of world-sized frames.
+const GAP_S: f64 = 2.5;
+/// Something made this recently shows the phase as world rather than settling.
+const BUSY_S: f64 = 2.0;
+
+/// When the world was first drawn: the time of the sample that completed
+/// `rules.world_hold` seconds of samples at or above `rules.world_draws`,
+/// each covering the second before it, with no gap longer than [`GAP_S`].
+pub(crate) fn world_drawn(rules: &Rules, draws: &[(f64, f64)]) -> Option<f64> {
+    let mut run_from: Option<f64> = None;
+    let mut before: Option<f64> = None;
+    for &(at, d) in draws {
+        let gap = before.is_some_and(|b| at - b > GAP_S);
+        before = Some(at);
+        if d < rules.world_draws {
+            run_from = None;
+            continue;
+        }
+        if gap || run_from.is_none() {
+            run_from = Some(at - SAMPLE_S);
+        }
+        if run_from.is_some_and(|from| at - from >= rules.world_hold - 1e-9) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// What the watcher does next.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Verdict {
+    /// Go on; the phase to show.
+    Going(Phase),
+    /// End the process with this code.
+    End(u32),
+}
+
+/// The phase rule. `now` is seconds after the start, `draws` the meter's
+/// samples (seconds after the start, draws per frame) in order,
+/// `last_activity` the seconds after the start of the last shader
+/// translated or pipeline made, `waiting` the pipelines queued and not made.
+pub(crate) fn judge(rules: &Rules, now: f64, draws: &[(f64, f64)], last_activity: f64, waiting: u64) -> Verdict {
+    // No limit before the world: the player takes the time they take.
+    let Some(world) = world_drawn(rules, draws) else { return Verdict::Going(Phase::Loading) };
+    // Quiet from the world's frames on: what was made while loading does not count.
+    let quiet_since = if waiting > 0 { now } else { world.max(last_activity) };
+    let quiet = now - quiet_since;
+    if quiet >= rules.quiet || now - world >= rules.max {
+        return Verdict::End(DONE_CODE);
+    }
+    Verdict::Going(if quiet < BUSY_S { Phase::World } else { Phase::Settling })
+}
+
+/// The watcher: judges the session twice a second until it ends.
+fn watch(rules: Rules) {
+    let mut shown = Phase::Loading;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = since_start();
+        let waiting = crate::pipeline::making();
+        if waiting > 0 {
+            LAST_MS.fetch_max(now.as_millis() as u64, Relaxed);
+        }
+        let last = LAST_MS.load(Relaxed) as f64 / 1000.0;
+        let (verdict, world) = {
+            let draws = DRAWS.lock().unwrap_or_else(|e| e.into_inner());
+            (judge(&rules, now.as_secs_f64(), &draws, last, waiting), world_drawn(&rules, &draws))
+        };
+        match verdict {
+            Verdict::Going(phase) => {
+                if shown == Phase::Loading && phase != Phase::Loading {
+                    tracing::info!(
+                        at_s = format!("{:.1}", world.unwrap_or(0.0)),
+                        translated = TRANSLATED.load(Relaxed),
+                        made = MADE.load(Relaxed),
+                        waiting,
+                        "first-load session: the world is drawn; black screen, no sound, no player input \
+                         until the compiling stops"
+                    );
+                }
+                shown = phase;
+                PHASE.store(phase as u8, Relaxed);
+            }
+            Verdict::End(code) => finish(code, world, &rules),
+        }
+    }
+}
+
+/// Saves what was made and ends the process with `code`.
+fn finish(code: u32, world: Option<f64>, rules: &Rules) -> ! {
+    PHASE.store(Phase::Done as u8, Relaxed);
+    let saving = Instant::now();
+    crate::pipeline::save_pipeline_cache();
+    crate::pipeline::known::flush_now();
+    let elapsed = since_start().as_secs_f64();
+    let last = LAST_MS.load(Relaxed) as f64 / 1000.0;
+    let world = world.unwrap_or(elapsed);
+    let why = if elapsed - world.max(last) < rules.quiet {
+        "VICTORY_PRIME_MAX_S came before the compiling stopped"
+    } else {
+        "the world is drawn and nothing is left to compile"
+    };
+    tracing::info!(
+        code,
+        elapsed_s = format!("{elapsed:.1}"),
+        world_at_s = format!("{world:.1}"),
+        last_made_s = format!("{last:.1}"),
+        translated = TRANSLATED.load(Relaxed),
+        made = MADE.load(Relaxed),
+        waiting = crate::pipeline::making(),
+        save_ms = saving.elapsed().as_millis() as u64,
+        "first-load session ends: {why}"
+    );
+    // Time for the log thread to write that line and for the black screen
+    // to show "restarting".
+    std::thread::sleep(Duration::from_millis(1000).saturating_sub(saving.elapsed()).max(Duration::from_millis(300)));
+    // Ended at once, as the options menu's restart does: unloading the DLLs
+    // (Streamline's) may not come back.
+    // SAFETY: this process, with what it made saved above.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), code);
+    }
+    unreachable!("the process has ended")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RULES: Rules = Rules { world_draws: 2000.0, world_hold: 10.0, quiet: 20.0, max: 300.0 };
+
+    /// One sample a second from `from` to `to` (inclusive) at `draws`.
+    fn seconds(from: u32, to: u32, draws: f64) -> Vec<(f64, f64)> {
+        (from..=to).map(|s| (f64::from(s), draws)).collect()
+    }
+
+    #[test]
+    fn menus_are_loading_for_as_long_as_they_take() {
+        let draws = seconds(1, 3600, 400.0);
+        assert_eq!(judge(&RULES, 3600.0, &draws, 0.0, 0), Verdict::Going(Phase::Loading));
+    }
+
+    #[test]
+    fn ten_seconds_of_world_frames_draw_the_world() {
+        let mut draws = seconds(1, 30, 300.0);
+        draws.extend(seconds(31, 39, 2500.0));
+        assert_eq!(world_drawn(&RULES, &draws), None, "nine seconds are not enough");
+        draws.push((40.0, 2600.0));
+        assert_eq!(world_drawn(&RULES, &draws), Some(40.0));
+    }
+
+    #[test]
+    fn a_dip_or_a_stall_starts_the_count_again() {
+        let mut draws = seconds(1, 8, 3000.0);
+        draws.push((9.0, 1500.0));
+        draws.extend(seconds(10, 15, 3000.0));
+        // No frame presented from 15 s to 20 s: a loading stall.
+        draws.extend(seconds(20, 28, 3000.0));
+        assert_eq!(world_drawn(&RULES, &draws), None);
+        draws.push((29.0, 3000.0));
+        assert_eq!(world_drawn(&RULES, &draws), Some(29.0));
+    }
+
+    #[test]
+    fn the_world_stays_drawn_when_the_draws_drop_later() {
+        let mut draws = seconds(1, 10, 3000.0);
+        draws.extend(seconds(11, 20, 100.0));
+        assert_eq!(world_drawn(&RULES, &draws), Some(10.0));
+    }
+
+    #[test]
+    fn quiet_after_the_world_ends_the_session() {
+        let draws = seconds(1, 100, 3000.0);
+        // The world at 10 s; the last pipeline made at 50 s.
+        assert_eq!(judge(&RULES, 51.0, &draws, 50.0, 0), Verdict::Going(Phase::World));
+        assert_eq!(judge(&RULES, 60.0, &draws, 50.0, 0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 69.9, &draws, 50.0, 0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 70.0, &draws, 50.0, 0), Verdict::End(DONE_CODE));
+    }
+
+    #[test]
+    fn quiet_counts_from_the_world_not_from_loading() {
+        let mut draws = seconds(1, 40, 100.0);
+        draws.extend(seconds(41, 80, 3000.0));
+        // Nothing made since 5 s, the world at 50 s: quiet from 50 s.
+        assert_eq!(judge(&RULES, 60.0, &draws, 5.0, 0), Verdict::Going(Phase::Settling));
+        assert_eq!(judge(&RULES, 70.0, &draws, 5.0, 0), Verdict::End(DONE_CODE));
+    }
+
+    #[test]
+    fn queued_pipelines_keep_it_going() {
+        let draws = seconds(1, 100, 3000.0);
+        assert_eq!(judge(&RULES, 90.0, &draws, 10.0, 3), Verdict::Going(Phase::World));
+    }
+
+    #[test]
+    fn the_cap_counts_from_the_world() {
+        // Ten minutes in the menus, the world at 610 s, busy ever after.
+        let mut draws = seconds(1, 600, 100.0);
+        draws.extend(seconds(601, 1000, 3000.0));
+        assert_eq!(judge(&RULES, 909.5, &draws, 909.0, 5), Verdict::Going(Phase::World));
+        assert_eq!(judge(&RULES, 910.0, &draws, 909.0, 5), Verdict::End(DONE_CODE));
+    }
+
+    #[test]
+    fn nothing_without_the_switch() {
+        // The tests run without `VICTORY_PRIME`.
+        if std::env::var_os("VICTORY_PRIME").is_none() {
+            assert!(!on());
+            assert!(!blocking());
+            pipeline_made();
+            shader_translated();
+            frame(5000.0);
+            assert_eq!(MADE.load(Relaxed), 0);
+            assert_eq!(TRANSLATED.load(Relaxed), 0);
+            assert!(DRAWS.lock().unwrap().is_empty());
+        }
+    }
+}

@@ -1778,8 +1778,12 @@ mod host {
                 return None;
             }
             self.empty_until[slot] = None;
+            // Once the first-load session (`VICTORY_PRIME=1`) has taken over
+            // (the world is drawn) the title is nobody's to play: a real pad
+            // stays connected but at rest, and only the scripted presses
+            // below reach the title through it.
             #[allow(unused_mut)]
-            let mut pad = convert(&state.Gamepad);
+            let mut pad = if victory_gpu::prime::blocking() { PadState::default() } else { convert(&state.Gamepad) };
             // The scripted keys (`VICTORY_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
@@ -1838,6 +1842,10 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            // Nobody holds the pad once the first-load session has taken over.
+            if victory_gpu::prime::blocking() {
+                return;
+            }
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,

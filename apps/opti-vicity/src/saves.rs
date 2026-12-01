@@ -143,6 +143,22 @@ impl Saves {
         Ok(true)
     }
 
+    /// A copy of this title's saves and storage in the data folder `to`
+    /// (emptied first), for the first-load session (`crate::work`), which
+    /// loads the world from it: whatever that session writes (an autosave,
+    /// settings) lands in the copy, and the saves here are only read.
+    pub fn copy_into(&self, to: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_dir_all(to);
+        let here = self.data.join(&self.title);
+        for part in ["saves", "storage"] {
+            let from = here.join(part);
+            if from.is_dir() {
+                copy_dir(&from, &to.join(&self.title).join(part)).map_err(|e| format!("{}: {e}", from.display()))?;
+            }
+        }
+        std::fs::create_dir_all(to).map_err(|e| e.to_string())
+    }
+
     /// Puts the save in `archive` in place of the one here, which is moved
     /// into `backup` (a new folder) first. `scratch` is emptied and used
     /// to open the archive. Ok(Some(backup)) when there was one to keep.
@@ -347,6 +363,25 @@ mod tests {
 
     fn read(config: &Path) -> String {
         std::fs::read_to_string(config.join(r"Player~333dc56ddffd8ea0\v3\0")).unwrap()
+    }
+
+    /// The first-load session's copy holds the saves; writing to it leaves
+    /// the saves here as they were.
+    #[test]
+    fn the_first_load_copy_is_apart_from_the_saves() {
+        let temp = Temp::new("prime");
+        let ours = temp.0.join("data");
+        let config = ours.join(r"7952987A\saves").join(USER).join(SCID);
+        save(&config, "mine");
+        let saves = Saves::at(ours.clone(), None, "7952987A".into());
+        let copy = temp.0.join("prime");
+        std::fs::create_dir_all(copy.join("old")).unwrap();
+        saves.copy_into(&copy).unwrap();
+        assert!(!copy.join("old").exists(), "emptied first");
+        let copied = copy.join(r"7952987A\saves").join(USER).join(SCID);
+        assert_eq!(read(&copied), "mine");
+        save(&copied, "autosave");
+        assert_eq!(read(&config), "mine");
     }
 
     fn zip(of: &Path, name: &str, out: &Path) {
