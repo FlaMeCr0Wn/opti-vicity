@@ -3659,7 +3659,7 @@ impl State {
         let _low_ok = (crate::resource::low_first() != 0 && !baking && sync.is_none()).then(|| {
             let budget = if crate::residency::critical_commit() {
                 8 << 20
-            } else if crate::residency::soft_caps() && crate::residency::pressured() {
+            } else if crate::residency::soft_caps() && crate::residency::pc_pressured() {
                 32 << 20
             } else {
                 per_frame / 2
@@ -3758,6 +3758,19 @@ impl State {
             // cool_fox's caps; by default only the critical one.
             crate::residency::texture_pass_limit(bytes_at_most)
         };
+        // (Skunk port) For the "streaming" line, written only with a
+        // streaming switch on (`crate::stream::tick`): the bytes a frame,
+        // the card's room beyond what is kept, the due backlog.
+        if !required && crate::stream::line_on() {
+            let card = crate::stream::card_headroom(
+                memory,
+                crate::shadow::card_room_kept().saturating_add(crate::resource::targets_room_kept()),
+            );
+            crate::stream::PREFETCH[0].store(bytes_at_most, Ordering::Relaxed);
+            crate::stream::PREFETCH[1].store(card.unwrap_or(0), Ordering::Relaxed);
+            crate::stream::DUE[0].store(census[1].max(on_time as u64), Ordering::Relaxed);
+            crate::stream::DUE[1].store(census[4], Ordering::Relaxed);
+        }
 
         let began = std::time::Instant::now();
         if sync.is_none() {
@@ -3765,7 +3778,10 @@ impl State {
         }
         let mut served = true;
         for (index, write) in due {
-            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+            let at_bytes = SPENT.load(Ordering::Relaxed) >= bytes_at_most;
+            if at_bytes || began.elapsed() > span {
+                let stop = if at_bytes { crate::stream::STOP_BYTES } else { crate::stream::STOP_TIME };
+                crate::stream::STOPS[stop].fetch_add(1, Ordering::Relaxed);
                 served = false;
                 break;
             }
@@ -3948,6 +3964,7 @@ impl State {
             // `mapped == 0` reclamation (`texture_slot_gone`) has run, and
             // before mirroring a slot to an unuploaded texture.
             if !crate::residency::admit_texture_pass(required) {
+                crate::stream::STOPS[crate::stream::STOP_COMMIT].fetch_add(1, Ordering::Relaxed);
                 served = false;
                 break;
             }
@@ -3995,8 +4012,9 @@ impl State {
                     continue;
                 }
             };
+            let _ = crate::residency::take_soft_refusal();
             let texture = crate::resource::host_resource(resource);
-            if crate::residency::upload_refused() {
+            if crate::residency::upload_refused() || crate::residency::take_soft_refusal() {
                 served = false;
                 break;
             }
@@ -4071,6 +4089,7 @@ impl State {
             }
             let late = late && ahead.is_none();
             let _ = crate::residency::take_staging_deferred();
+            let _ = crate::residency::take_soft_refusal();
             if let Some(view) = &view
                 && ahead.is_none()
             {
@@ -4078,16 +4097,32 @@ impl State {
                 // again, unless the host copy may need more.)
                 crate::texture::PICKING.set(Some(there.filter(|_| partly.is_none()).unwrap_or(u64::MAX)));
                 crate::texture::cause::NEXT.set(if partly.is_some() { crate::texture::cause::PARTIAL } else { cause });
+                let _ = take_unlanded();
                 readable(list, sampled.kind, view, 0);
                 crate::texture::cause::NEXT.set(crate::texture::cause::OTHER);
                 crate::texture::PICKING.set(None);
+                // (`VICTORY_TEXTURE_LANDED`, from Skunk) No upload was
+                // recorded into a copy that never had one: a slot made from
+                // it at once shows the neutral texture, not its piece's old
+                // bytes, and is made again at its next look. Late and flipped
+                // slots wait (the flip looks again).
+                if take_unlanded() && !late && !shows_other && bake_key.is_none() {
+                    crate::stream::GATED[crate::stream::GATED_PASS].fetch_add(1, Ordering::Relaxed);
+                    host.make_neutral_title(index, view);
+                    // (Due again at a later pass, as the flip does: the slot may
+                    // be marked served below, and its upload not tried again.)
+                    if let View::Placed(_, _, desc) = view {
+                        crate::descriptor::host::levels_waiting(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+                    }
+                }
             }
             // A failed or deferred staging allocation leaves this slot due.
             // Publishing it or marking it served would lose the only retry for
             // some materials.
             if ahead.is_none()
-                && (crate::residency::take_staging_deferred() || crate::residency::upload_refused())
+                && (crate::residency::take_staging_deferred() || crate::residency::upload_refused() || crate::residency::take_soft_refusal())
             {
+                crate::stream::STOPS[crate::stream::STOP_REFUSED].fetch_add(1, Ordering::Relaxed);
                 served = false;
                 break;
             }
@@ -4193,6 +4228,8 @@ impl State {
         if sync.is_none() && baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
+        crate::stream::STOPS[crate::stream::PASSES].fetch_add(1, Ordering::Relaxed);
+        crate::stream::tick();
         served
     }
 
@@ -5100,6 +5137,11 @@ impl State {
                 }
                 let depth_before = TESTED_DEPTH.get();
                 TESTED_DEPTH.set((depth_before.0, false));
+                // (`VICTORY_TEXTURE_LANDED`, from Skunk) A slot whose
+                // texture's upload failed shows the neutral texture, and the
+                // table is made anew at its next draw.
+                let mut gated = false;
+                let _ = take_unlanded();
                 for u in entries.iter().filter(|u| u.kind != ResourceType::Cbv) {
                     let handle = table + u64::from(u.table_offset_dwords) * 4;
                     let memo = self.entry_begin(list, handle, u.kind);
@@ -5107,10 +5149,17 @@ impl State {
                         continue;
                     }
                     let view = crate::descriptor::view(handle);
+                    let mut unlanded = false;
                     if let Some(view) = &view {
                         readable(list, u.kind, view, handle);
+                        if take_unlanded() {
+                            host.make_neutral(first + u.table_offset_dwords / 8, view);
+                            unlanded = true;
+                            gated = true;
+                        }
                     }
-                    self.entry_end(list, memo, view.as_ref());
+                    // (Not remembered as made readable when it was not.)
+                    self.entry_end(list, memo, view.as_ref().filter(|_| !unlanded));
                 }
                 for k in selected {
                     if group.entry(k).is_some() {
@@ -5121,10 +5170,22 @@ impl State {
                         && let Some(kind) = view_kind(&view)
                     {
                         readable(list, kind, &view, handle);
+                        if take_unlanded() {
+                            host.make_neutral(first + k, &view);
+                            gated = true;
+                        }
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
                 TESTED_DEPTH.set((depth_before.0, depth_before.1 || depth));
+                if gated {
+                    crate::stream::GATED[crate::stream::GATED_TABLE].fetch_add(1, Ordering::Relaxed);
+                    // (Kept: within this list the upload is not tried again
+                    // (`first_use`), and a table made anew at each draw would
+                    // use up the dynamic slots; the next list reads it again.)
+                    made.push((slot, first * 32));
+                    continue;
+                }
                 if once && let Some(known) = self.fresh_tables.get_mut(&key) {
                     // (The epoch as it is now: what this changed itself it
                     // need not do again.)
@@ -5265,15 +5326,29 @@ impl State {
                                 && let Some(view) = crate::descriptor::host::listed_view(recording, words)
                             {
                                 let _ = crate::residency::take_staging_deferred();
+                                let _ = take_unlanded();
                                 let tested = TESTED_DEPTH.get();
                                 TESTED_DEPTH.set((tested.0, false));
                                 readable(list, kind, &view, 0);
                                 let depth = TESTED_DEPTH.get().1;
                                 TESTED_DEPTH.set((tested.0, tested.1 || depth));
-                                if kind == ResourceType::Srv && !crate::residency::take_staging_deferred() {
+                                // (`VICTORY_TEXTURE_LANDED`, from Skunk) Its upload
+                                // failed: the neutral texture, not the copy's old
+                                // bytes, and asked again at the next draw.
+                                let unlanded = take_unlanded();
+                                if unlanded {
+                                    // (The list view's copy into the slot first,
+                                    // if batched: it would cover the neutral one.)
+                                    if batching {
+                                        crate::descriptor::host::flush_copies(&mut batch);
+                                    }
+                                    host.make_neutral(index, &view);
+                                    crate::stream::GATED[crate::stream::GATED_TABLE].fetch_add(1, Ordering::Relaxed);
+                                }
+                                if kind == ResourceType::Srv && !crate::residency::take_staging_deferred() && !unlanded {
                                     listed.ready = (list.epoch(), tested.0, depth);
                                 }
-                                self.entry_end(list, memo, Some(&view));
+                                self.entry_end(list, memo, (!unlanded).then_some(&view));
                             }
                         }
                     }
@@ -5336,8 +5411,17 @@ impl State {
                             let handle = table + u64::from(k) * 32;
                             let memo = if table_memo_slots() { self.entry_begin(list, handle, kind) } else { EntryMemo::Off };
                             if !matches!(memo, EntryMemo::Skip) {
+                                let _ = take_unlanded();
                                 readable(list, kind, &view, 0);
-                                self.entry_end(list, memo, Some(&view));
+                                // (`VICTORY_TEXTURE_LANDED`, from Skunk) Its
+                                // upload failed: the neutral texture (the table stays kept;
+                                // the next list reads it again).
+                                let unlanded = take_unlanded();
+                                if unlanded {
+                                    host.make_neutral(index, &view);
+                                    crate::stream::GATED[crate::stream::GATED_TABLE].fetch_add(1, Ordering::Relaxed);
+                                }
+                                self.entry_end(list, memo, (!unlanded).then_some(&view));
                             }
                         }
                         // The title's slot is a table's: out of the queue
@@ -6282,6 +6366,20 @@ impl RecordHash {
     }
 }
 
+thread_local! {
+    /// [`readable`] left a texture whose host copy holds nothing of the
+    /// title's yet ([`take_unlanded`]).
+    static UNLANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`readable`] left, since the last asking, a texture whose host
+/// copy holds nothing of the title's yet: the slot that shows it is to show
+/// the neutral texture instead (`VICTORY_TEXTURE_LANDED`; never without it).
+/// (Ported from Skunk, GPL-3.0-or-later.)
+fn take_unlanded() -> bool {
+    UNLANDED.replace(false)
+}
+
 /// `record`: the title descriptor the view is in (0: not known), for the
 /// texture detail meter (`VICTORY_TEXTURE_DETAIL`).
 fn readable(list: &HostList, kind: ResourceType, view: &View, record: u64) {
@@ -6348,6 +6446,14 @@ fn readable(list: &HostList, kind: ResourceType, view: &View, record: u64) {
                 crate::texture::upload_from(list, *resource as This, first);
                 #[cfg(feature = "diagnostics")]
                 drop(step);
+                // No upload was recorded into a pooled copy that never had
+                // one (refused, deferred, no console layout): what the slot
+                // would show is its piece's old bytes. Said to the caller,
+                // which gives the slot the neutral texture
+                // (`crate::stream::shows_old`, [`take_unlanded`]).
+                if t.shows_old() && !crate::texture::host_wrote(*resource) {
+                    UNLANDED.set(true);
+                }
             }
             // A depth texture shaders also write: what they wrote, first.
             #[cfg(feature = "diagnostics")]

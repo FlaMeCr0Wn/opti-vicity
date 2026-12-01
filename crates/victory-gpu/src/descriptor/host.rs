@@ -453,6 +453,55 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
     Some(texture.clone())
 }
 
+// (Ported from Skunk, GPL-3.0-or-later: `VICTORY_TEXTURE_LANDED` and
+// `VICTORY_TEXTURE_MINLOD`, both off unless set.)
+
+/// Whether the host copy `view` shows holds nothing of the title's yet: a
+/// pooled copy no upload was ever recorded into (`crate::stream::shows_old`;
+/// its piece's old bytes, noise, or zeros). Not of a texture the host wrote
+/// or copies into from another (those are never uploaded). Never makes a
+/// host copy; always false without `VICTORY_TEXTURE_LANDED` (and then asks
+/// nothing of the view).
+pub(crate) fn shows_old(view: &View) -> bool {
+    if crate::stream::gate() == crate::stream::Gate::Off {
+        return false;
+    }
+    let placed = placed_texture(view);
+    let Some(&View::Shader(resource, _)) = placed.as_ref().or(Some(view)) else {
+        return false;
+    };
+    let resource = resource as crate::object::This;
+    if crate::texture::host_wrote(resource as usize) || crate::resource::alias_of(resource).is_some() {
+        return false;
+    }
+    crate::resource::made_copy(resource).is_some_and(|copy| copy.shows_old())
+}
+
+/// With [`crate::stream::min_lod`], in a title slot: the view `desc` of a
+/// host copy shows its levels from `clamp` (the host's) on, where that is
+/// one of the levels it shows.
+fn clamp_to_landed(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, clamp: u32) {
+    let apply = |most: u32, mips: u32, min_lod: &mut f32| {
+        let within = mips == u32::MAX || clamp < most.saturating_add(mips);
+        if clamp > most && within && (*min_lod as u32) < clamp {
+            *min_lod = clamp as f32;
+            crate::stream::CLAMPED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    // SAFETY (both arms): the member its dimension says.
+    match desc.ViewDimension {
+        D3D12_SRV_DIMENSION_TEXTURE2D => {
+            let t = unsafe { &mut desc.Anonymous.Texture2D };
+            apply(t.MostDetailedMip, t.MipLevels, &mut t.ResourceMinLODClamp);
+        }
+        D3D12_SRV_DIMENSION_TEXTURE2DARRAY => {
+            let t = unsafe { &mut desc.Anonymous.Texture2DArray };
+            apply(t.MostDetailedMip, t.MipLevels, &mut t.ResourceMinLODClamp);
+        }
+        _ => {}
+    }
+}
+
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 
 /// Deferred slot flips recorded into an open or not-yet-submitted command
@@ -2244,6 +2293,7 @@ impl HostHeap {
         if self.sampler {
             return 0;
         }
+        let _title = crate::stream::TitleSlot::enter();
         {
             let mut after = RESHOWN_AFTER.lock().unwrap_or_else(|e| e.into_inner());
             if !after.is_empty() {
@@ -2414,6 +2464,20 @@ impl HostHeap {
     /// a moment ago is shown after the draw's list ([`show_after`]; the draw
     /// reads the table's dynamic slots).
     pub(crate) fn mirror_after(&self, list: &crate::host::HostList, index: u32, handle: u64) {
+        // (`VICTORY_TEXTURE_LANDED`) The draw's upload of it failed and
+        // nothing was ever uploaded into its host copy: the neutral texture,
+        // not the old bytes of its piece (`shows_old`); made from the view at
+        // the next look.
+        if crate::stream::gate() != crate::stream::Gate::Off
+            && index < self.count
+            && !self.sampler
+            && let Some(view) = super::view(handle)
+            && shows_old(&view)
+        {
+            crate::stream::GATED[crate::stream::GATED_TABLE].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.make_neutral_title(index, &view);
+            return;
+        }
         if show_after()
             && !crate::texture::BAKING.get()
             && index < self.count
@@ -2571,6 +2635,7 @@ impl HostHeap {
     /// ([`HostHeap::texture_slot_flip`]); returns how many.
     pub(crate) fn texture_slots_flip(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
+        let _title = crate::stream::TitleSlot::enter();
         let finished = crate::host::submissions().1;
         let ready: Vec<Flip> = {
             let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2612,6 +2677,17 @@ impl HostHeap {
                     LATE[4].fetch_add(1, Relaxed);
                     continue;
                 }
+            }
+            // (`VICTORY_TEXTURE_LANDED`) Its upload was not recorded after all
+            // (refused, deferred, no console layout): the slot goes on showing
+            // what it showed (or the neutral texture), not the old bytes of
+            // the copy's piece, and is due again for the pass.
+            if shows_old(&view) {
+                crate::stream::GATED[crate::stream::GATED_PASS].fetch_add(1, Relaxed);
+                if let View::Placed(_, _, desc) = &view {
+                    levels_waiting(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+                }
+                continue;
             }
             if let Some(kept) = make(&view, self.at(f.index)) {
                 #[cfg(feature = "diagnostics")]
@@ -3076,6 +3152,36 @@ impl HostHeap {
         self.keep(index, None);
     }
 
+    /// Makes slot `index` (a dynamic one) the neutral texture for `view`:
+    /// its host copy holds nothing of the title's yet ([`shows_old`]; the
+    /// upload a draw asked for was refused or deferred). (Ported from Skunk,
+    /// GPL-3.0-or-later; only with `VICTORY_TEXTURE_LANDED`.)
+    pub(crate) fn make_neutral(&self, index: u32, view: &View) {
+        if self.sampler {
+            return;
+        }
+        let kept = neutral_for(view, self.at(index));
+        self.put(index);
+        self.write_stride(index, 0);
+        self.clear_twin(index);
+        self.keep(index, kept);
+    }
+
+    /// The same of title slot `index`, which is made from no record then:
+    /// the next look ([`HostHeap::mirror`]) makes it again from its view.
+    pub(crate) fn make_neutral_title(&self, index: u32, view: &View) {
+        if self.sampler || index >= self.count {
+            return;
+        }
+        let _held = self.made.lock(index);
+        self.quick_is(index, 0);
+        self.made.set(index, 0);
+        let kept = neutral_for(view, self.at(index));
+        self.put(index);
+        self.clear_twin(index);
+        self.keep(index, kept);
+    }
+
     /// Where the raw twin of slot `index` is made.
     fn twin(&self, index: u32) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
         (index < self.twins.len() as u32).then(|| staged(self.sampler, 1).unwrap_or_else(|| self.cpu(self.raw + index)))
@@ -3412,6 +3518,7 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+        let _title = crate::stream::TitleSlot::enter();
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
@@ -4438,6 +4545,21 @@ fn make_twinned(
                     && let Some(desc) = &mut desc
                 {
                     from_base(desc, copy.base);
+                }
+                // (`VICTORY_TEXTURE_MINLOD`, from Skunk) A title slot of a
+                // texture streamed in part shows it from the first level that
+                // was all there at its last upload: blurred, not black.
+                if crate::stream::min_lod()
+                    && crate::stream::TITLE_SLOT.get()
+                    && let Some(desc) = &mut desc
+                {
+                    let clamp = copy.min_lod.load(std::sync::atomic::Ordering::Relaxed);
+                    // (An array view of a copy that begins past the title's level 0 is
+                    // in the title's levels, not the copy's: not clamped.)
+                    let array = desc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                    if clamp > copy.base && !(array && copy.base > 0) {
+                        clamp_to_landed(desc, clamp - copy.base);
+                    }
                 }
                 // SAFETY: a live texture and a slot of our heap.
                 unsafe {

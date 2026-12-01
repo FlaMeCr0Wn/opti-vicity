@@ -30,11 +30,12 @@ const PENDING: u8 = 1;
 const DONE: u8 = 2;
 pub(crate) const LISTED: u8 = 3;
 
-/// Bytes of title memory on their way at most: past it uploads go into the
-/// lists, as before.
-const MOST: u64 = 96 << 20;
-/// Bytes and textures of one submission at most.
-const BATCH: (u64, usize) = (16 << 20, 64);
+// Bytes of title memory on their way at most (past it uploads go into the
+// lists, as before), bytes and textures of one submission at most, and the
+// threads: `crate::stream::ahead_most`, `ahead_batch`, `ahead_workers`
+// (unless `VICTORY_AHEAD_WIDE=1`: 32 MB on PCs of 32 GB or less and 96 MB on
+// others, 16 MB batches, 2 threads, as before). (Ported from Skunk,
+// GPL-3.0-or-later.)
 
 /// Whether it is on (`VICTORY_UPLOAD_AHEAD`; off).
 pub(crate) fn on() -> bool {
@@ -104,7 +105,13 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
     }
-    let most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
+    let wide = crate::stream::ahead_wide();
+    let most = crate::stream::ahead_most(
+        wide,
+        crate::residency::limited_host_ram(),
+        if wide { crate::residency::headroom() } else { None },
+    );
+    crate::stream::AHEAD_MOST.store(most, Relaxed);
     if !crate::residency::allow_staging_growth(false)
         || BYTES.load(Relaxed) >= most
         || copy.flags() & 0x7 != 0
@@ -203,7 +210,7 @@ fn workers() -> Option<&'static ID3D12CommandQueue> {
                     })
                     .ok()?
             };
-            for n in 0..2 {
+            for n in 0..crate::stream::ahead_workers(crate::stream::ahead_wide()) {
                 let worker = Worker::new(&host.device, queue.clone()).ok()?;
                 std::thread::Builder::new().name(format!("uploads ahead {n}")).spawn(move || worker.work()).ok()?;
             }
@@ -245,7 +252,8 @@ impl Worker {
                     queue = QUEUE.1.wait(queue).unwrap_or_else(|e| e.into_inner());
                 }
                 let mut bytes = 0;
-                while bytes < BATCH.0 && jobs.len() < BATCH.1
+                let batch = crate::stream::ahead_batch(crate::stream::ahead_wide());
+                while bytes < batch.0 && jobs.len() < batch.1
                     && let Some(job) = queue.pop_front()
                 {
                     bytes += job.staging.read as u64;
@@ -253,10 +261,16 @@ impl Worker {
                 }
             }
             value += 1;
-            if let Err(e) = self.copy(&jobs, value) {
-                tracing::warn!(error = %e, "uploads ahead did not run");
-            }
-            finish(jobs);
+            let ran = match self.copy(&jobs, value) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!(error = %e, "uploads ahead did not run");
+                    false
+                }
+            };
+            // (Without `VICTORY_TEXTURE_LANDED` a failed copy is finished as
+            // one that ran, as before.)
+            finish(jobs, ran || crate::stream::gate() == crate::stream::Gate::Off);
         }
     }
 
@@ -311,12 +325,35 @@ impl Job {
     }
 }
 
-/// The jobs' copies have run.
-fn finish(jobs: Vec<Arc<Job>>) {
+/// The jobs' copies have run (`ran`), or did not: then their host copies
+/// hold nothing of them, no slot is flipped to them (it shows what it showed,
+/// or the neutral texture: `crate::stream::shows_old`), the texture's next
+/// upload is a list's, and its slots are due again. (The `ran == false` arm
+/// is ported from Skunk, GPL-3.0-or-later; taken only with
+/// `VICTORY_TEXTURE_LANDED`.)
+fn finish(jobs: Vec<Arc<Job>>, ran: bool) {
+    if !ran {
+        for job in &jobs {
+            job.copy.ahead.store(LISTED, Relaxed);
+            BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+            crate::stream::GATED[crate::stream::GATED_AHEAD_FAILED].fetch_add(1, Relaxed);
+            // (What waits for it is let go uncalled, and so is what a
+            // late asker adds.)
+            *job.then.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+            crate::descriptor::host::levels_waiting(job.staging.memory as u64);
+        }
+        let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        way.retain(|(serial, _)| !jobs.iter().any(|job| job.copy.serial == *serial));
+        IN_FLIGHT.store(way.len(), std::sync::atomic::Ordering::Release);
+        LANDED.notify_all();
+        return;
+    }
     for job in &jobs {
+        job.copy.landed_now();
         job.staging.uploaded.store(true, Relaxed);
         job.staging.dirty.store(false, Relaxed);
         job.staging.note_held();
+        super::note_levels(&job.staging, &job.copy);
         job.copy.ahead.store(DONE, Relaxed);
         BYTES.fetch_sub(job.staging.read as u64, Relaxed);
     }

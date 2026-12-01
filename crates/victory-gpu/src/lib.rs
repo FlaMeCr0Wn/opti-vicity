@@ -107,6 +107,8 @@ mod stalecheck;
 #[cfg(feature = "diagnostics")]
 mod nanmeter;
 #[cfg(windows)]
+mod stream; // (Skunk port) texture streaming switches, all off unless set
+#[cfg(windows)]
 mod tiles;
 pub mod signature;
 mod switch;

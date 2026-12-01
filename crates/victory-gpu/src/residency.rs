@@ -20,9 +20,30 @@ static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 
+/// When the last E_OUTOFMEMORY was (ms), and until when uploads are shrunk
+/// after one ([`critical_commit`]; only with `VICTORY_OOM_SOFT=1`).
+static LAST_OOM: AtomicU64 = AtomicU64::new(0);
+static SHRINK_UNTIL: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
-        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        let now = crate::host::coarse_ms();
+        let last = LAST_OOM.swap(now.max(1), Ordering::Relaxed);
+        // (Ported from Skunk, GPL-3.0-or-later.) `VICTORY_OOM_SOFT=1`: a
+        // single one shrinks what a frame uploads to 16 MB and lets the
+        // staging pool go for 2 s (`critical_commit`), where a smaller
+        // allocation can still succeed; a second one within 2 s stops every
+        // upload for 500 ms. Off: each one stops them, as before.
+        if crate::stream::oom_stops(now.max(1), last, crate::stream::oom_soft()) {
+            crate::stream::OOM[1].fetch_add(1, Ordering::Relaxed);
+            RETRY_UPLOAD_AT.fetch_max(now.saturating_add(500), Ordering::Relaxed);
+        } else {
+            crate::stream::OOM[0].fetch_add(1, Ordering::Relaxed);
+            SHRINK_UNTIL.fetch_max(now.saturating_add(2000), Ordering::Relaxed);
+            // (The allocation that failed still failed: the texture pass keeps
+            // its slot due, [`take_soft_refusal`].)
+            SOFT_REFUSED.set(true);
+        }
     }
 }
 
@@ -36,6 +57,19 @@ pub(crate) fn note_staging_deferred() {
 
 pub(crate) fn take_staging_deferred() -> bool {
     STAGING_DEFERRED.replace(false)
+}
+
+thread_local! {
+    static SOFT_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether, since the last asking, an allocation on this thread failed with
+/// E_OUTOFMEMORY that only shrank uploads (`VICTORY_OOM_SOFT=1`, where
+/// [`upload_refused`] stays false): the texture pass leaves its slot due, as
+/// it does for a refusal, or the slot would be marked served without an
+/// upload and never asked again. Never set with the switch off.
+pub(crate) fn take_soft_refusal() -> bool {
+    SOFT_REFUSED.replace(false)
 }
 
 pub(crate) fn upload_refused() -> bool {
@@ -108,7 +142,10 @@ pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
-    let was = pressured();
+    // The state the PC's memory puts us in, not the forced one
+    // (`VICTORY_HOST_PRESSURE`): compared with a forced mode every sweep would
+    // "clear" it, a line a second (Skunk runs v_*, p_*, rel31b).
+    let was = pc_pressured();
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {
         PRESSURED.store(pressure, Ordering::Relaxed);
@@ -135,15 +172,42 @@ pub(crate) fn headroom() -> Option<u64> {
     (bytes != u64::MAX).then_some(bytes)
 }
 
+/// `VICTORY_HOST_PRESSURE=on|off|auto` (auto when unset; from Skunk): the memory-pressure mode
+/// taken always, never, or by the PC's free memory as before. The mode keeps 2 empty texture blocks
+/// instead of 64 (up to 4 GiB of the card), fewer staging blocks and spare scratch chunks; Skunk saw
+/// it decide whether a run on an 8 GB card stays fast (every fast run had entered it). Here a forced
+/// mode leaves the texture pass's soft caps to the PC's own state ([`pc_pressured`]): forcing it must
+/// not cut the textures a frame to 64 MiB while the PC has memory to spare.
 pub(crate) fn pressured() -> bool {
+    static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+    let forced = *FORCED.get_or_init(|| {
+        let mode = std::env::var("VICTORY_HOST_PRESSURE").ok().map(|v| v.trim().to_ascii_lowercase());
+        let forced = match mode.as_deref() {
+            Some("on" | "1") => Some(true),
+            Some("off" | "0") => Some(false),
+            _ => None,
+        };
+        if let Some(on) = forced {
+            tracing::info!(on, "host memory pressure mode forced (VICTORY_HOST_PRESSURE); the texture pass's soft caps still follow the PC's own memory");
+        }
+        forced
+    });
+    forced.unwrap_or_else(pc_pressured)
+}
+
+/// The pressure the PC's free memory puts us in ([`refresh`]), whatever [`pressured`] is forced to.
+pub(crate) fn pc_pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
 }
 
 /// True when OS commit headroom is critically low (< 1.5 GiB) or an allocation
-/// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
+/// just failed with `E_OUTOFMEMORY`, requiring emergency throttling (with
+/// `VICTORY_OOM_SOFT=1` also for 2 s after a single one: [`allocation_error`]).
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
-    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || sample_commit(now) < 1536 * MIB
+    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
+        || now < SHRINK_UNTIL.load(Ordering::Relaxed)
+        || sample_commit(now) < 1536 * MIB
 }
 
 /// (Fox port C) Which host-RAM caps the texture pass picked by index takes
@@ -178,7 +242,7 @@ pub(crate) static CAPPED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 pub(crate) fn texture_pass_limit(bytes: u64) -> u64 {
     let critical = critical_commit();
     let soft = soft_caps();
-    let limit = prefetch_limit(bytes, soft && pressured(), critical, soft && limited_host_ram(), crate::texture::live_staging_bytes());
+    let limit = prefetch_limit(bytes, soft && pc_pressured(), critical, soft && limited_host_ram(), crate::texture::live_staging_bytes());
     if limit < bytes {
         CAPPED[usize::from(!critical)].fetch_add(1, Ordering::Relaxed);
     }

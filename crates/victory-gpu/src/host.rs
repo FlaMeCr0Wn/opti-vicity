@@ -83,7 +83,9 @@ static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// A retired object, dropped on whatever thread finishes the submission.
 #[allow(dead_code)]
 enum Retired {
-    Any(Box<dyn std::any::Any>),
+    /// An object and the name of its type ([`bury_thread`] tells which kinds
+    /// took the time).
+    Any(Box<dyn std::any::Any>, &'static str),
     /// What a descriptor slot showed: 20,000 a frame, without a box each.
     Resource(ID3D12Resource),
 }
@@ -487,7 +489,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
     RETIRED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back((started, Retired::Any(Box::new(object))));
+        .push_back((started, Retired::Any(Box::new(object), std::any::type_name::<T>())));
 }
 
 /// [`retire`] for a resource.
@@ -530,6 +532,9 @@ fn bury(finished: u64) {
         }
         retired.drain(..n).collect()
     };
+    // By a thread of its own (`VICTORY_BURY_THREAD=1`, from Skunk), unless
+    // that is too far behind.
+    let done = if bury_thread::on() { bury_thread::give(done) } else { Some(done) };
     drop(done);
 }
 
@@ -3631,6 +3636,54 @@ fn land() {
     }
 }
 
+/// Whether the submitting thread leaves resetting the landed lists to the
+/// helper thread ([`late_helper`]) (`VICTORY_LAND_HELPER=1`, from Skunk; off by
+/// default: it also does so itself after each of its sendings, as before).
+///
+/// With the relay every landing pokes the helper, which resets what landed
+/// and gives it back (`crate::list::recycle`); the submitting thread did the
+/// same after every sending, with whatever had landed meanwhile: 4.5 to 6 ms
+/// a frame in Skunk's Series S runs (RTX 5060). Only with the relay and once
+/// the helper runs; a list is given back by the helper's lateness later, never
+/// earlier (the same [`land`], under the line's lock, which keeps the last
+/// [`bury_lag`] landings in either case).
+fn land_by_helper() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_HELPER").is_some_and(|v| v == "1"))
+        && relay()
+        && HELPER_RUNS.load(Ordering::Relaxed)
+}
+
+/// Set by [`late_helper`] once it runs.
+static HELPER_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Since the last frame line: nanoseconds of [`land`] on the submitting
+/// thread and on the helper thread, and the sendings that left it to the
+/// helper ([`land_by_helper`]).
+static LANDS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// [`land`], its time counted for the submitting thread (0) or the helper (1).
+fn land_as(who: usize) {
+    let began = std::time::Instant::now();
+    land();
+    LANDS[who].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+}
+
+/// [`LANDS`] for the frame-rate line, per frame.
+fn lands_line(frames: f64) {
+    let [ours, helpers, left] = [0, 1, 2].map(|i| LANDS[i].swap(0, Ordering::Relaxed));
+    if ours + helpers + left == 0 {
+        return;
+    }
+    tracing::info!(
+        "landed lists reset and given back, per frame (VICTORY_LAND_HELPER={}): {:.2} ms by the submitting thread after its \n         sendings, {:.2} ms by the helper thread; {:.1} sendings left it to the helper",
+        u8::from(land_by_helper()),
+        ours as f64 / 1e6 / frames,
+        helpers as f64 / 1e6 / frames,
+        left as f64 / frames,
+    );
+}
+
 /// The thread that settles the flights once the card has run them all
 /// ([`late`]): without it a bottom-of-pipe write would reach the title only
 /// at the next call that settles, and a title thread that polls such a
@@ -3646,6 +3699,7 @@ fn late_helper() {
         tracing::warn!("no event for the thread that settles submissions sent ahead");
         return;
     };
+    HELPER_RUNS.store(true, Ordering::Relaxed);
     loop {
         let target = {
             let mut line = line();
@@ -3663,7 +3717,7 @@ fn late_helper() {
         };
         let Some(target) = target else {
             let mut helping = crate::timeline::span("helper: landed lists reset and given back");
-            land();
+            land_as(1);
             helping.next("helper: looking at what queues hold");
             crate::queue::release_held(false);
             continue;
@@ -3687,7 +3741,7 @@ fn late_helper() {
             }
             host.settle(&mut submitted, WHY_CARD_DONE);
         }
-        land();
+        land_as(1);
         crate::queue::release_held(false);
     }
 }
@@ -4073,6 +4127,7 @@ fn late_line(frames: f64) {
 
 pub(crate) mod aside;
 pub(crate) mod awake;
+mod bury_thread;
 mod card_steps;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod indirects;
@@ -5660,8 +5715,13 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        let _landing = crate::timeline::span("landed lists reset and given back");
-        land();
+        if land_by_helper() {
+            // Every landing pokes the helper, which does it.
+            LANDS[2].fetch_add(1, Ordering::Relaxed);
+        } else {
+            let _landing = crate::timeline::span("landed lists reset and given back");
+            land_as(0);
+        }
     }
 
     /// Sends `list`, a closed list of ours (the present's copy), as a
@@ -10002,6 +10062,7 @@ impl Meter {
         crate::shadow::exact_line(frames);
         crate::descriptor::sync_line(frames);
         late_line(frames);
+        lands_line(frames);
         crate::queue::behind_line(frames);
         crate::streamline::line(frames);
         card_clock_line(frames, ms);

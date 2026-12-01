@@ -701,11 +701,26 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let workers = worker_count();
+        // (`VICTORY_DSTORAGE_PRIORITY=<-2..2>`, from Skunk; unset or 0: normal, as before.)
+        // While a scene streams in, all workers unpack at once: in Skunk's crowded
+        // cutscene (timeline tl5, 62 ms a frame) 16 workers ran 10 ms a frame each beside 8
+        // listing threads, and the threads a frame waits for stood "woken, not running yet"
+        // for 9.5 ms of each frame's chain. Below normal (-1, Skunk's default) the workers
+        // take the processors nobody of the frame wants.
+        let priority = std::env::var("VICTORY_DSTORAGE_PRIORITY").ok().and_then(|v| v.trim().parse::<i32>().ok()).map_or(0, |p| p.clamp(-2, 2));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || {
+                        #[cfg(windows)]
+                        if priority != 0 {
+                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            // SAFETY: this thread's own priority.
+                            unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                        }
+                        work(scheduler, priority)
+                    })
                     .is_ok()
             })
             .count();
@@ -713,7 +728,9 @@ fn scheduler() -> Option<&'static Scheduler> {
             workers = started,
             logical = std::thread::available_parallelism().map_or(0, |n| n.get()),
             oldest_first = oldest_first(),
-            "dstorage: workers (VICTORY_DSTORAGE_WORKERS; physical cores unless set; VICTORY_DSTORAGE_OLDEST_FIRST)"
+            priority,
+            boost_at = boost_at().unwrap_or(0),
+            "dstorage: workers (VICTORY_DSTORAGE_WORKERS; physical cores unless set; VICTORY_DSTORAGE_OLDEST_FIRST; VICTORY_DSTORAGE_PRIORITY; VICTORY_DSTORAGE_BOOST: normal priority while that many reads wait, 0 off)"
         );
     });
     Some(scheduler)
@@ -963,14 +980,53 @@ pub(crate) mod meter {
     }
 }
 
-/// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler) {
+/// `VICTORY_DSTORAGE_BOOST=<reads>` (off by default; from Skunk,
+/// GPL-3.0-or-later): a worker started below normal priority
+/// (`VICTORY_DSTORAGE_PRIORITY` under 0) runs at normal priority while that
+/// many reads or more wait in all, and goes back below once fewer than a
+/// quarter of them do. Walking or driving through the world the title asks
+/// for more than the workers below the frame's threads unpack, and what it
+/// asked for lands late (its textures stay unmapped); in a cutscene few
+/// reads wait, and the workers stay below (Skunk's cutscene that made them
+/// so: 62 against 75 ms a frame).
+fn boost_at() -> Option<usize> {
+    static AT: OnceLock<Option<usize>> = OnceLock::new();
+    *AT.get_or_init(|| std::env::var("VICTORY_DSTORAGE_BOOST").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0))
+}
+
+/// Whether a worker that is `boosted` now runs boosted with `waiting` reads,
+/// boosted from `at` ([`boost_at`]).
+fn boosted_with(boosted: bool, waiting: usize, at: usize) -> bool {
+    if boosted { waiting * 4 >= at } else { waiting >= at }
+}
+
+/// Workers' boosts and their ends since the start ([`boost_at`]).
+static BOOSTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A worker: runs the next read of the most deserving queue. `priority`: the
+/// one it was started at ([`boost_at`]).
+fn work(scheduler: &'static Scheduler, priority: i32) {
     let mut lanes = scheduler.lock();
+    let mut boosted = false;
     loop {
         let Some(job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
         };
+        if let Some(at) = boost_at().filter(|_| priority < 0) {
+            let waiting: usize = lanes.lanes.values().map(|l| l.reads.len()).sum();
+            let now = boosted_with(boosted, waiting, at);
+            if now != boosted {
+                boosted = now;
+                BOOSTS[usize::from(!now)].fetch_add(1, Ordering::Relaxed);
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                    // SAFETY: this thread's own priority.
+                    unsafe { SetThreadPriority(GetCurrentThread(), if now { 0 } else { priority }) };
+                }
+            }
+        }
         drop(lanes);
         let started = std::time::Instant::now();
         let traced = Traced::start(&job);
@@ -1018,6 +1074,8 @@ impl Lanes {
                 bcpack_mb = self.bcpack.0 / 1_000_000,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 waiting,
+                boosts = BOOSTS[0].load(Ordering::Relaxed),
+                boosts_ended = BOOSTS[1].load(Ordering::Relaxed),
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
             );
@@ -2216,6 +2274,15 @@ mod tests {
             zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(6));
         assert_eq!(rc, zlib_rs::ReturnCode::Ok);
         packed.to_vec()
+    }
+
+    #[test]
+    fn a_worker_is_boosted_while_many_reads_wait() {
+        assert!(!boosted_with(false, 63, 64));
+        assert!(boosted_with(false, 64, 64));
+        // Stays until fewer than a quarter wait.
+        assert!(boosted_with(true, 16, 64));
+        assert!(!boosted_with(true, 15, 64));
     }
 
     #[test]

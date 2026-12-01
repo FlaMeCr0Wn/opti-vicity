@@ -1186,6 +1186,22 @@ pub(crate) struct HostTexture {
     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
     /// every texture of every draw is asked about).
     flags: u32,
+    // (Ported from Skunk, GPL-3.0-or-later; read only with its switches on,
+    // `crate::stream`.)
+    /// Whether an upload was recorded into it, and whether one ran
+    /// (`crate::stream::EMPTY`, `RECORDED`, `LANDED`; only forward).
+    pub(crate) landed: std::sync::atomic::AtomicU8,
+    /// Made in a block of the texture pool (`crate::pool::texture`): until
+    /// its first upload it holds what the block held there.
+    pub(crate) pooled: bool,
+    /// Its piece of the block held another texture before: noise.
+    pub(crate) reused: bool,
+    /// When it was made (ms), for the time until it landed.
+    made_ms: u64,
+    /// The first of the title's levels all of whose bytes (and those of
+    /// every smaller level) were mapped at its last upload: a title slot
+    /// shows it from there (`crate::stream::min_lod`; 0: all).
+    pub(crate) min_lod: std::sync::atomic::AtomicU32,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -2095,18 +2111,36 @@ fn room_now(memory: Option<[u64; 4]>) -> bool {
 pub(crate) fn targets_room_kept() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    // (Ported from Skunk, GPL-3.0-or-later.) `VICTORY_STREAM_RESERVE=1`:
+    // [`targets_reserve_default`]'s lean reserve; else 3,072 MB and 20 s
+    // whatever the card, as before (the card's budget is not even asked).
+    static DEFAULTS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    let (most_default, settle_default) = *DEFAULTS.get_or_init(|| {
+        if !crate::stream::lean_reserve() {
+            return targets_reserve_default(false, None);
+        }
+        let budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let (most, settle) = targets_reserve_default(true, budget);
+        tracing::info!(
+            most_mb = most >> 20,
+            settle_ms = settle,
+            budget_mb = budget.map_or(0, |b| b >> 20),
+            "room kept for render targets until they stand still, unless set (VICTORY_STREAM_RESERVE=1, VICTORY_CARD_ROOM_FOR_TARGETS_MB, VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS)"
+        );
+        (most, settle)
+    });
     let most = *MOST.get_or_init(|| {
         std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
+            .map_or(most_default, |mb| mb.min(8192) << 20)
     });
     static SETTLE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let settle = *SETTLE.get_or_init(|| {
         std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(20_000)
+            .unwrap_or(settle_default)
     });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
@@ -2119,6 +2153,28 @@ pub(crate) fn targets_room_kept() -> u64 {
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
     targets_kept(most, targets, now.saturating_sub(since), settle)
+}
+
+/// The room [`targets_room_kept`] keeps for render targets, and the
+/// milliseconds they stand still before it is given up, unless set: 3,072 MB
+/// and 20 s as before without `lean`; with it 2,048 MB on a card whose budget
+/// is 8 GB or less (Skunk measured the world's targets at 1.15-1.5 GB at
+/// 720p-1080p and 2.1-2.9 GB at 1440p: 1440p on such a card already outgrew
+/// the reserve and gives it up once still), 3,072 MB on larger ones, and 6 s:
+/// the reserve stays while targets grow by 64 MiB steps and comes back with a
+/// new scene's, but stopped the queue for 20 s of each scene's first minute,
+/// when the most textures wait. (Ported from Skunk, GPL-3.0-or-later.)
+#[cfg(any(windows, test))]
+fn targets_reserve_default(lean: bool, budget: Option<u64>) -> (u64, u64) {
+    const GIB: u64 = 1 << 30;
+    if !lean {
+        return (3072 << 20, 20_000);
+    }
+    let most = match budget {
+        Some(budget) if budget <= 8 * GIB => 2048 << 20,
+        _ => 3072 << 20,
+    };
+    (most, 6_000)
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -3487,7 +3543,13 @@ impl HostTexture {
         let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
+        let made_in_block = crate::pool::last_made(&texture);
         HostTexture {
+            landed: std::sync::atomic::AtomicU8::new(crate::stream::EMPTY),
+            pooled: made_in_block.is_some(),
+            reused: made_in_block.unwrap_or(false),
+            made_ms: crate::host::now_ms(),
+            min_lod: std::sync::atomic::AtomicU32::new(0),
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
             bytes,
@@ -3504,6 +3566,32 @@ impl HostTexture {
         }
     }
 
+    /// An upload into it is recorded: lists recorded after it on the same
+    /// queue read what it brings.
+    pub(crate) fn recorded(&self) {
+        crate::stream::advance(&self.landed, crate::stream::RECORDED);
+    }
+
+    /// An upload into it was submitted (or ran on the copy queue ahead).
+    pub(crate) fn landed_now(&self) {
+        if crate::stream::advance(&self.landed, crate::stream::LANDED) {
+            crate::stream::note_landed(self.made_ms);
+        }
+    }
+
+    /// Whether a slot that shows it would show bytes that are not the
+    /// title's: no upload was ever recorded into it, and its piece of a
+    /// block holds what was there before (`crate::stream::shows_old`; never
+    /// without `VICTORY_TEXTURE_LANDED`).
+    pub(crate) fn shows_old(&self) -> bool {
+        crate::stream::shows_old(
+            crate::stream::gate(),
+            self.pooled,
+            self.reused,
+            self.landed.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
     /// A texture made without memory of its own (`crate::tiles`): counted
     /// as a host texture of no bytes.
     fn new_tiled(
@@ -3515,6 +3603,11 @@ impl HostTexture {
         // SAFETY: a live texture.
         let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
         HostTexture {
+            landed: std::sync::atomic::AtomicU8::new(crate::stream::EMPTY),
+            pooled: false,
+            reused: false,
+            made_ms: crate::host::now_ms(),
+            min_lod: std::sync::atomic::AtomicU32::new(0),
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
             bytes: 0,
@@ -5757,6 +5850,22 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
+    }
+
+    /// Without `VICTORY_STREAM_RESERVE` the reserve is 3 GB and 20 s, as
+    /// before; the lean one is 2 GB on cards of 8 GB, given up after 6 s
+    /// still; 720p targets (1,184 MB) reach half of it, so it goes.
+    #[test]
+    fn the_reserve_for_targets_is_lean_on_small_cards() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        assert_eq!(targets_reserve_default(false, Some(6 * GIB)), (3072 * MIB, 20_000));
+        assert_eq!(targets_reserve_default(false, None), (3072 * MIB, 20_000));
+        assert_eq!(targets_reserve_default(true, Some(6_400 * MIB)), (2048 * MIB, 6_000));
+        assert_eq!(targets_reserve_default(true, Some(10 * GIB)), (3072 * MIB, 6_000));
+        assert_eq!(targets_reserve_default(true, None), (3072 * MIB, 6_000));
+        assert_eq!(targets_kept(2048 * MIB, 1184 * MIB, 6_000, 6_000), 0);
+        assert_eq!(targets_kept(2048 * MIB, 1184 * MIB, 5_999, 6_000), 864 * MIB);
     }
 
     /// A placed texture viewed from a later level has a host copy of that

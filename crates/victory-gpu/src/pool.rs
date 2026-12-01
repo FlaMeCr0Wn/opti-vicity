@@ -99,13 +99,18 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         }
     }
     if let Ok(mut pool) = STAGING.try_lock() {
-        let staging_limit = if crate::residency::critical_commit() {
-            0
-        } else if pressure {
-            1
-        } else {
-            staging_spares().map_or(limit, |most| most.min(limit))
-        };
+        // (`VICTORY_PRESSURE_BY_CARD=1`: the forced low-memory mode alone
+        // keeps a few staging blocks: they are the PC's memory, and making
+        // and freeing a 64 MB block a second churned commit. One while the PC
+        // itself is short; switched off, one in the mode, as before.
+        // `crate::stream::staging_spares`; ported from Skunk, GPL-3.0-or-later.)
+        let staging_limit = crate::stream::staging_spares(
+            crate::residency::critical_commit(),
+            pressure && crate::residency::pc_pressured(),
+            pressure,
+            crate::stream::pressure_by_card(),
+            staging_spares().map_or(limit, |most| most.min(limit)),
+        );
         pool.reclaim(tick, staging_limit, true);
     }
 }
@@ -1584,7 +1589,6 @@ pub(crate) unsafe fn texture(
         PLACING[1].fetch_add(us, Ordering::Relaxed);
         PLACING[2].fetch_max(us, Ordering::Relaxed);
     }
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = taken?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
@@ -1593,6 +1597,13 @@ pub(crate) unsafe fn texture(
     match (result, made) {
         (Ok(()), Some(made)) => {
             HELD.fetch_add(piece.len, Ordering::Relaxed);
+            // Whether its piece held another texture: kept for the host
+            // texture made of it (`crate::stream::shows_old`).
+            LAST_MADE.set((made.as_raw() as usize, again));
+            crate::stream::GATED[crate::stream::GATED_POOLED].fetch_add(1, Ordering::Relaxed);
+            if again {
+                crate::stream::GATED[crate::stream::GATED_REUSED].fetch_add(1, Ordering::Relaxed);
+            }
             give_back_with(&made, piece);
             made_now(&made);
             #[cfg(feature = "diagnostics")]
@@ -1620,6 +1631,27 @@ pub(crate) unsafe fn texture(
             None
         }
     }
+}
+
+thread_local! {
+    /// The texture this thread last made in a block, and whether its piece
+    /// had been used by another texture before ([`last_made`]).
+    static LAST_MADE: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// Whether `texture` is the one this thread last made in a block
+/// ([`texture`]): `Some(again)`, `again` if its piece held another texture
+/// before (what it holds until its first upload is that texture's bytes,
+/// noise); `None`: not made in a block (by this thread, last). (Ported from
+/// Skunk, GPL-3.0-or-later.)
+pub(crate) fn last_made(texture: &ID3D12Resource) -> Option<bool> {
+    let (raw, again) = LAST_MADE.get();
+    if raw == 0 || raw != texture.as_raw() as usize {
+        return None;
+    }
+    // (Taken once: a later texture at the same address is another.)
+    LAST_MADE.set((0, false));
+    Some(again)
 }
 
 #[cfg(test)]
@@ -2007,6 +2039,12 @@ mod tests {
         };
         // SAFETY: a valid description.
         let Some(t) = (unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) }) else { return };
+        // Whether its piece was used before is told once, for this texture
+        // (a texture on pages, `VICTORY_PAGE_POOL`, has no piece).
+        if pages::mode() == pages::Mode::Off {
+            assert!(last_made(&t).is_some());
+        }
+        assert!(last_made(&t).is_none());
         assert_eq!(crate::host::references(&t), 1, "what the texture holds is no reference to it");
         let resting = || lock(&TEXTURES).resting.len();
         let before = resting();

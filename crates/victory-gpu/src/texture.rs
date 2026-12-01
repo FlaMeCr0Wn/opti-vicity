@@ -77,6 +77,11 @@ pub(crate) struct Staging {
     uploaded: std::sync::atomic::AtomicBool,
     /// When a list last recorded a use of it (`crate::host::moment`).
     used: std::sync::atomic::AtomicU64,
+    /// With `VICTORY_TEXTURE_MINLOD=1`: the first of the title's levels all of whose
+    /// bytes (and those of every smaller level) were mapped just before the last read of
+    /// the memory into the buffer ([`Staging::note_mapped_levels`]; 0: all), so that the
+    /// upload's clamp follows what the buffer holds, not what is mapped by the time it lands.
+    levels_read: std::sync::atomic::AtomicU32,
     /// How many bytes of the texture's memory were mapped when a list last
     /// recorded an upload of it ([`fill_unlocked`]; 0: not asked).
     expected: std::sync::atomic::AtomicU64,
@@ -115,6 +120,9 @@ struct Last {
     asked: u64,
     /// The frame a partly mapped texture was last read in.
     partial: Option<u64>,
+    /// And the bytes of it that were mapped then (asked only with
+    /// `VICTORY_PARTIAL_RECHECK_FRAMES` under 30).
+    partial_mapped: u64,
     /// Until this frame a guarded texture is hashed at every check: its
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
@@ -913,6 +921,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
             return;
         };
         record_upload(list, resource, texture, &staging, &source, 0);
+        copy.recorded();
         staging.uploaded.store(true, Relaxed);
         return;
     }
@@ -982,14 +991,24 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         );
     }
     record_upload(list, resource, texture, &staging, &staging.buffer, staging.base);
+    copy.recorded();
     // When the list is submitted, its copy takes what the staging buffer
     // holds by then: noted before the check below, which sets `dirty`
-    // again if it detiles (the next list then uploads once more).
+    // again if it detiles (the next list then uploads once more). (The host
+    // copy has landed then, and with `VICTORY_TEXTURE_MINLOD=1` the levels
+    // it holds whole are noted: [`note_levels`].)
     {
         let staging = staging.clone();
+        // (Held by the closure only with a streaming switch on: off, the host
+        // copy lives exactly as long as before.)
+        let copy = crate::stream::line_on().then(|| copy.clone());
         list.defer_host(move || {
             staging.uploaded.store(true, Relaxed);
             staging.dirty.store(false, Relaxed);
+            if let Some(copy) = &copy {
+                copy.landed_now();
+                note_levels(&staging, copy);
+            }
         });
     }
     // A host copy that took the place of one with fewer levels: the slots
@@ -1023,6 +1042,30 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
             crate::descriptor::host::levels_waiting(staging.memory as u64);
         }
     });
+}
+
+/// With [`crate::stream::min_lod`]: the first of the title's levels whose
+/// bytes, and those of every smaller level, are mapped now is noted in
+/// `copy` (0: all those `staging` reads), and the title slots that show the
+/// texture are made again when that changed (`levels_changed_after`: once
+/// the submissions begun so far ran), so they show what landed blurred
+/// instead of zeros, black, and sharpen as more lands. (Ported from Skunk,
+/// GPL-3.0-or-later.)
+pub(crate) fn note_levels(staging: &Staging, copy: &crate::resource::HostTexture) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !crate::stream::min_lod() || staging.on_demand {
+        return;
+    }
+    // (As mapped before the buffer was last read, not now: pages mapped
+    // since are zeros in the host copy until the next read.)
+    let clamp = staging.levels_read.load(Relaxed);
+    let was = copy.min_lod.swap(clamp, Relaxed);
+    if was != clamp {
+        if clamp < was {
+            crate::stream::CLAMPED[1].fetch_add(1, Relaxed);
+        }
+        crate::descriptor::host::levels_changed_after(staging.memory as u64);
+    }
 }
 
 fn record_upload(
@@ -1302,6 +1345,29 @@ pub(crate) fn card_writes(list: &HostList, resource: This, texture: &ID3D12Resou
 }
 
 impl Staging {
+    /// With `VICTORY_TEXTURE_MINLOD=1`, just before the memory is read into the buffer:
+    /// the first level all of whose bytes, and those of every smaller level, are mapped
+    /// now ([`Staging::levels_read`]; 0: all of what it reads). Pages mapped during the read
+    /// only add to what it holds, so the clamp never names a level that was not read.
+    /// (Ported from Skunk, GPL-3.0-or-later, moved from the upload's landing to the read.)
+    fn note_mapped_levels(&self) {
+        if !crate::stream::min_lod() || self.on_demand {
+            return;
+        }
+        let clamp = if committed(self.memory, self.read) {
+            0
+        } else {
+            let start = self.memory;
+            match crate::stream::first_whole_level(&self.layout, self.first, |from, to| {
+                committed(start.wrapping_add(from as usize), (to - from) as usize)
+            }) {
+                Some(level) if level > self.first => level,
+                _ => 0,
+            }
+        };
+        self.levels_read.store(clamp, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Levels on demand: what says, beside the mapping, which levels of
     /// the texture are the title's now. First the lowest level a live view
     /// of the texture shows (0 without a view that says): the title's own
@@ -1478,6 +1544,7 @@ impl Staging {
             self.fill_began.store(now, std::sync::atomic::Ordering::Relaxed);
             // Read through the copy, which stands unmapped pages: memory of
             // big pools is too slow to ask page by page.
+            self.note_mapped_levels();
             with_read(size, |read| {
                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 // (coder K) What the host copy is to hold, for the safety net and `unchanged`.
@@ -1558,13 +1625,41 @@ impl Staging {
             // shortcut: read again at most every 30 frames (reading around
             // unmapped pages is slow, and nothing tells us when pages
             // arrive): a mip that streams in shows up to 30 frames late.
+            // (Ported from Skunk, GPL-3.0-or-later.)
+            // `VICTORY_PARTIAL_RECHECK_FRAMES` under 30: from that many frames
+            // on it is read again once more of it is mapped (asked every
+            // fourth frame); from 30 on as before. At 30 (unless set) what is
+            // mapped is never asked, as before.
             let frame = crate::frame::current();
-            if !exact && last.partial.is_some_and(|at| frame < at + 30) {
-                return 0;
+            let fast = crate::stream::partial_frames();
+            let mut mapped_now = None;
+            if fast >= crate::stream::PARTIAL_ALWAYS {
+                if !exact && last.partial.is_some_and(|at| frame < at + crate::stream::PARTIAL_ALWAYS) {
+                    return 0;
+                }
+            } else if !exact && let Some(at) = last.partial {
+                // (Asked every fourth frame of those: a texture a table
+                // samples is refreshed at every submission.)
+                if frame >= at + fast
+                    && frame < at + crate::stream::PARTIAL_ALWAYS
+                    && (frame - at - fast).is_multiple_of(4)
+                {
+                    mapped_now = Some(mapped_bytes(self.memory, size));
+                }
+                if !crate::stream::partial_reread(frame, at, fast, last.partial_mapped, mapped_now) {
+                    return 0;
+                }
+                if frame < at + crate::stream::PARTIAL_ALWAYS {
+                    crate::stream::PARTIAL_SOONER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             last.partial = Some(frame);
+            if fast < crate::stream::PARTIAL_ALWAYS {
+                last.partial_mapped = mapped_now.unwrap_or_else(|| mapped_bytes(self.memory, size));
+            }
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
+            self.note_mapped_levels();
             let changed = with_read(size, |read| {
                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 let hash = digest(read);
@@ -1652,6 +1747,7 @@ impl Staging {
     /// pages that are there ([`Staging::fill`]). Returns the bytes read.
     fn refresh_unlocked(&self, last: &mut Last, size: usize) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
+        self.note_mapped_levels();
         let read = with_read(size, |read| {
             if !crate::host::read_into(self.memory, read) {
                 return false;
@@ -1687,6 +1783,7 @@ impl Staging {
         use std::sync::atomic::Ordering::Relaxed;
         let start = self.memory as u64;
         let mut there = 0;
+        self.note_mapped_levels();
         let got = with_read(size, |read| {
             let mut got = 0;
             for _ in 0..4 {
@@ -2223,6 +2320,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         dirty: std::sync::atomic::AtomicBool::new(true),
         uploaded: std::sync::atomic::AtomicBool::new(false),
         used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
+        levels_read: std::sync::atomic::AtomicU32::new(0),
         expected: std::sync::atomic::AtomicU64::new(0),
         on_demand,
         detiled: std::sync::atomic::AtomicU32::new(0),
