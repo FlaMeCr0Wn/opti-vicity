@@ -54,8 +54,30 @@ use crate::work::{self, Event, Plan};
 const PAGE: &str = include_str!("../ui/index.html");
 /// The window's style: one fixed size (no resizing frame, no maximize box).
 const FIXED: u32 = WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
-/// The official logo (the brand folder holds the icon too).
+/// The official logo (the brand folder holds the icon too): if the icon cannot be read.
 const LOGO: &str = include_str!("../../../docs/brand/opti-vicity-logo.svg");
+/// The launcher's icon (the V/ mark, white on clear): the main picture for now.
+const ICON: &[u8] = include_bytes!("../assets/icon.ico");
+
+/// The largest PNG image in an `.ico` file (its 256 px one), if it has one.
+fn icon_png(ico: &[u8]) -> Option<&[u8]> {
+    let word = |at: usize| ico.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let long = |at: usize| ico.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if word(0)? != 0 || word(2)? != 1 {
+        return None;
+    }
+    (0..usize::from(word(4)?))
+        .filter_map(|i| {
+            let entry = 6 + 16 * i;
+            // A width of 0 is 256.
+            let width = match *ico.get(entry)? { 0 => 256, w => usize::from(w) };
+            let (size, at) = (long(entry + 8)?, long(entry + 12)?);
+            let image = ico.get(at..at.checked_add(size)?)?;
+            image.starts_with(b"\x89PNG\r\n\x1a\n").then_some((width, image))
+        })
+        .max_by_key(|&(width, _)| width)
+        .map(|(_, image)| image)
+}
 
 /// A work event (boxed `Event`).
 const WM_EVENT: u32 = WM_APP;
@@ -359,7 +381,8 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
         // the picture is not put in, and without one it goes in only if it
         // fits beside the title picture.)
         let (title, video) = (title(), video_tag());
-        let picture = if video.is_empty() { background() } else { String::new() };
+        // Under the video fetched from GitHub the picture stays, for when it cannot be.
+        let picture = if background_video().is_none() { background() } else { String::new() };
         let picture = if PAGE.len() + title.len() + picture.len() < 950_000 { picture } else { String::new() };
         let page = PAGE.replace("{{BG}}", &picture).replace("{{TITLE}}", &title).replace("{{VIDEO}}", &video);
         view.NavigateToString(&HSTRING::from(page))?;
@@ -367,10 +390,15 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
     Ok(())
 }
 
+/// The background video when the person has none of their own: on the
+/// project's "arte" release on GitHub (by chzin the creator), so it no longer
+/// ships beside the exe. Without a connection the page keeps its plain background.
+const VIDEO_URL: &str = "https://github.com/FlaMeCr0Wn/opti-vicity/releases/download/arte/background-video.mp4";
+
 /// The picture in the middle of the page: the person's own title picture
 /// (`title.png`/`.webp`/`.jpg` beside the launcher or in
 /// %LOCALAPPDATA%\opti-vicity; no picture ships with opti-vicity), else the
-/// opti vicity logo.
+/// launcher's icon (the V/ mark), and the opti vicity logo if it cannot be read.
 fn title() -> String {
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
     for dir in beside.into_iter().chain([settings::local_dir()]) {
@@ -383,7 +411,10 @@ fn title() -> String {
             }
         }
     }
-    LOGO.to_owned()
+    icon_png(ICON).map_or_else(
+        || LOGO.to_owned(),
+        |png| format!(r#"<img class="art icon" alt="opti vicity" src="data:image/png;base64,{}">"#, base64(png)),
+    )
 }
 
 /// The host name the page reaches the background video under.
@@ -391,7 +422,7 @@ const ASSET_HOST: &str = "opti.assets";
 
 /// The background video, playing in a loop behind the page:
 /// `background-video.mp4` (or `.webm`) beside the launcher or in
-/// %LOCALAPPDATA%\opti-vicity; no video ships with opti-vicity. Its folder and
+/// %LOCALAPPDATA%\opti-vicity (else the CDN's, [`video_tag`]). Its folder and
 /// file name.
 fn background_video() -> Option<(PathBuf, String)> {
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
@@ -403,11 +434,11 @@ fn background_video() -> Option<(PathBuf, String)> {
     })
 }
 
-/// The video element for [`background_video`], or nothing (the picture then).
+/// The video element: the person's own [`background_video`], else the CDN's
+/// ([`VIDEO_URL`]).
 fn video_tag() -> String {
-    background_video().map_or_else(String::new, |(_, name)| {
-        format!(r#"<video class="bgv" id="bgv" src="https://{ASSET_HOST}/{name}" autoplay muted loop playsinline disablepictureinpicture></video>"#)
-    })
+    let src = background_video().map_or_else(|| VIDEO_URL.to_owned(), |(_, name)| format!("https://{ASSET_HOST}/{name}"));
+    format!(r#"<video class="bgv" id="bgv" src="{src}" autoplay muted loop playsinline disablepictureinpicture></video>"#)
 }
 
 /// The picture behind the page, as a CSS layer ("url(...) ... ,"), or nothing.
@@ -1529,6 +1560,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_gives_its_256_px_png() {
+        let png = icon_png(ICON).expect("a PNG in the icon");
+        assert!(png.starts_with(b"\x89PNG"));
+        // The PNG header's width: 256.
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 256);
+        assert_eq!(icon_png(b"not an icon"), None);
+    }
 
     #[test]
     fn a_clean_test_empties_the_folder_and_keeps_it() {

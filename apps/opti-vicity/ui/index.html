@@ -96,6 +96,9 @@
      (21 of 230 px): most of that is taken back, as the opti vicity launcher
      did, so the lettering lines up with Play under it. */
   .logo .in:has(img.art){left:-7%}
+  /* The launcher's icon (the V/ mark, 256 px) is centred, at no more than its own size. */
+  .logo .in:has(img.icon){left:0}
+  .logo .art.icon{max-width:min(256px,30vw)}
   .logo .halo{position:absolute;left:50%;top:55%;width:220%;height:200%;transform:translate(-50%,-50%);z-index:-1;pointer-events:none;
     background:radial-gradient(closest-side,rgba(255,95,162,.22),rgba(255,95,162,.06) 60%,transparent),radial-gradient(closest-side at 50% 62%,rgba(255,150,90,.16),transparent 70%);
     animation:halo 7.8s ease-in-out infinite}

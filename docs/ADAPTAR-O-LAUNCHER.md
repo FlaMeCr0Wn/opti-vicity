@@ -32,7 +32,8 @@ O padrão vem dos frames de design do launcher original. **Mantenha-o** em qualq
   `%LOCALAPPDATA%\opti-vicity`), mudo, cobrindo a janela; ele é servido pelo próprio WebView2 a partir
   da pasta dele (`SetVirtualHostNameToFolderMapping`, host `opti.assets`, em `web.rs`), porque não cabe
   na página. **Pausa enquanto o jogo roda ou a janela está escondida** (não gasta GPU durante o jogo).
-  Sem vídeo, a imagem `background.png/.jpg/.webp` (≤ 1,4 MB) respirando devagar; sem nenhuma, um
+  Sem arquivo local, o vídeo vem do release `arte` do GitHub do projeto (`VIDEO_URL` em `web.rs`;
+  não é empacotado). Sem conexão, a imagem `background.png/.jpg/.webp` (≤ 1,4 MB) respirando devagar; sem nenhuma, um
   degradê de entardecer. A página inteira (`NavigateToString`) tem limite de 2 MB: imagem de fundo e
   título entram como data URI, por isso o título deve ter ≤ 400 KB e, com vídeo, a imagem de fundo
   nem entra. Vídeo testado: H.264 4K, 36 s, sem áudio, `moov` no início (`-movflags +faststart`).
@@ -199,7 +200,7 @@ trajeto (o modo diagnóstico grava cada quadro longo), sempre com o PC livre.
 opti-vicity\
   opti-vicity.exe          (target\release\opti-vicity.exe)
   bin\victory.exe          (a build do motor)
-  background-video.mp4     (opcional: o fundo em vídeo, em loop; H.264)
+  background-video.mp4     (opcional: o fundo em vídeo, em loop; H.264; sem ele, o do release `arte`)
   background.png           (opcional: a arte de fundo sem vídeo, ≤ 1,4 MB)
   title.png                (opcional: a arte do título, ≤ 400 KB)
   seed\known-pipelines.bin (opcional, recomendado: o livro-semente)
