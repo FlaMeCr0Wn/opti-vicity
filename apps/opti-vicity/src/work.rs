@@ -43,6 +43,8 @@ pub enum Event {
     Crashed(crate::crash::Report),
     /// The NVIDIA files were fetched (or why not).
     NvidiaFetched(Result<(), String>),
+    /// AMD's FidelityFX files were fetched (or why not).
+    AmdFetched(Result<(), String>),
 }
 
 /// What one press of Play (or Prepare) asks for.
@@ -577,6 +579,102 @@ fn quiet(cmd: &mut Command) -> Result<String, String> {
     }
 }
 
+/// Fetches `url` into `part` with Windows' `curl.exe`, the bar showing
+/// `before` plus what has come of `total` bytes (`(before, total)`, in MB on the bar).
+fn download(url: &str, part: &Path, (before, total): (u64, u64), post: &impl Fn(Event)) -> Result<(), String> {
+    let mut child = Command::new(system_tool("curl.exe"))
+        .args(["--location", "--fail", "--silent", "--show-error", "--output"])
+        .arg(part)
+        .arg(url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl.exe: {e}"))?;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        let done = before + std::fs::metadata(part).map_or(0, |m| m.len());
+        post(Event::Progress { done: done >> 20, total: total >> 20 });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    if !status.success() {
+        let mut why = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut e, &mut why);
+        }
+        let _ = std::fs::remove_file(part);
+        return Err(format!("download: {}", why.trim()));
+    }
+    Ok(())
+}
+
+/// AMD's FidelityFX SDK release whose signed DLLs are fetched: the ones
+/// opti-vicity is tested with. Its upscaler holds FSR 3.1 and FSR 4 (FSR 4
+/// only on Radeon RX 9000 cards; the others get FSR 3.1).
+const FIDELITYFX_TAG: &str = "v2.4.0";
+/// What the engine loads from `fidelityfx\`, with each file's size and SHA-256 in that release.
+const AMD_DLLS: [(&str, u64, &str); 3] = [
+    ("amd_fidelityfx_loader_dx12.dll", 39_184, "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
+    ("amd_fidelityfx_upscaler_dx12.dll", 57_664_272, "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
+    ("amd_fidelityfx_framegeneration_dx12.dll", 29_679_376, "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
+];
+
+/// Fetches AMD's FidelityFX DLLs (its upscaler and frame generation, MIT) from
+/// AMD's own GitHub, as [`get_nvidia`] does NVIDIA's: they no longer ship with
+/// opti-vicity (about 87 MB). Kept in `fidelityfx\` beside the launcher, where
+/// `settings::fidelityfx_dir` looks, with AMD's licence.
+pub fn get_amd(post: impl Fn(Event) + Send + 'static) {
+    std::thread::spawn(move || post(Event::AmdFetched(fetch_amd(&post))));
+}
+
+/// The SHA-256 of `path` as lowercase hex, by Windows' `certutil.exe`.
+fn sha256(path: &Path) -> Result<String, String> {
+    let out = quiet(Command::new(system_tool("certutil.exe")).arg("-hashfile").arg(path).arg("SHA256"))?;
+    sha256_of_certutil(&out).ok_or_else(|| format!("certutil: {}", out.trim()))
+}
+
+/// The hash in `certutil -hashfile` output: its second line (older Windows put spaces in it).
+fn sha256_of_certutil(out: &str) -> Option<String> {
+    let hex: String = out.lines().nth(1)?.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn fetch_amd(post: &impl Fn(Event)) -> Result<(), String> {
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .ok_or("no launcher folder")?;
+    let into = base.join("fidelityfx");
+    std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
+    post(Event::Phase(t("Baixando o AMD FSR do GitHub da AMD", "Getting AMD FSR from AMD's GitHub").to_owned()));
+    post(Event::Progress { done: 0, total: 0 });
+    let raw = |file: &str| format!("https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/{FIDELITYFX_TAG}/{file}");
+    let total: u64 = AMD_DLLS.iter().map(|&(_, size, _)| size).sum();
+    let mut before = 0;
+    for (name, size, hash) in AMD_DLLS {
+        let file = into.join(name);
+        let good = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == size) && sha256(p).is_ok_and(|h| h == hash);
+        if !good(&file) {
+            let part = into.join(format!("{name}.part"));
+            download(&raw(&format!("Kits/FidelityFX/signedbin/{name}")), &part, (before, total), post)?;
+            if !good(&part) {
+                let _ = std::fs::remove_file(&part);
+                return Err(format!("{name}: {}", t("o arquivo baixado não é o esperado", "the file fetched is not the one expected")));
+            }
+            std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+        }
+        before += size;
+    }
+    // AMD's licence beside them (MIT); the DLLs are there even if it fails.
+    let licence = into.join("license.md");
+    if !licence.is_file() {
+        let _ = download(&raw("Kits/FidelityFX/docs/license.md"), &licence, (total, total), post);
+    }
+    Ok(())
+}
+
 fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
     let base = std::env::current_exe()
         .ok()
@@ -604,31 +702,7 @@ fn fetch_nvidia(post: &impl Fn(Event)) -> Result<(), String> {
         })
         .unwrap_or(0);
     if !zip.is_file() {
-        let mut child = Command::new(&curl)
-            .args(["--location", "--fail", "--silent", "--show-error", "--output"])
-            .arg(&part)
-            .arg(&url)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl.exe: {e}"))?;
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                break status;
-            }
-            let done = std::fs::metadata(&part).map_or(0, |m| m.len());
-            post(Event::Progress { done: done >> 20, total: total >> 20 });
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        };
-        if !status.success() {
-            let mut why = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut e, &mut why);
-            }
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("download: {}", why.trim()));
-        }
+        download(&url, &part, (0, total), post)?;
         std::fs::rename(&part, &zip).map_err(|e| e.to_string())?;
     }
     post(Event::Phase(t("Extraindo os arquivos do DLSS", "Unpacking the DLSS files").to_owned()));
@@ -689,6 +763,23 @@ fn take_nvidia_files(unpacked: &std::path::Path, streamline: &std::path::Path) -
 #[cfg(test)]
 mod nvidia_tests {
     use super::*;
+
+    #[test]
+    fn certutil_hash_is_read_with_or_without_spaces() {
+        let hash = "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace";
+        let new = format!("SHA256 hash of x.dll:
+{hash}
+CertUtil: -hashfile command completed successfully.
+");
+        assert_eq!(sha256_of_certutil(&new).as_deref(), Some(hash));
+        let spaced: String = hash.as_bytes().chunks(2).map(|p| std::str::from_utf8(p).unwrap().to_ascii_uppercase()).collect::<Vec<_>>().join(" ");
+        assert_eq!(sha256_of_certutil(&format!("SHA256 hash of file x.dll:
+{spaced}
+CertUtil: ok
+")).as_deref(), Some(hash));
+        assert_eq!(sha256_of_certutil("CertUtil: -hashfile command FAILED: 0x80070002
+"), None);
+    }
 
     #[test]
     fn nvidia_files_are_taken_from_the_release_folder_only() {

@@ -551,11 +551,13 @@ fn send_state() {
             None => "null".into(),
         };
         let c = &st.cfg;
+        // What will run: a choice whose files are not there is shown as what runs instead.
+        let (upscaler, framegen) = settings::resolved(c);
         format!(
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
                 r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{}}},"#,
-                r#""dlss":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
+                r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
             if settings::portuguese() { "pt" } else { "en" },
@@ -570,10 +572,11 @@ fn send_state() {
             c.small_card,
             c.mouse,
             c.diagnostic,
-            esc(&c.upscaler),
+            esc(upscaler),
             esc(&c.render_scale),
-            esc(&c.framegen),
+            esc(&framegen),
             settings::streamline_dir().is_some(),
+            settings::fidelityfx_dir().is_some(),
             shaders,
             st.counting,
             first,
@@ -965,6 +968,11 @@ fn on_page(text: &str) {
             send_state();
             work::get_nvidia(poster());
         }
+        "amd" if idle => {
+            state(|st| st.busy = Busy::Preparing);
+            send_state();
+            work::get_amd(poster());
+        }
         "ask" => {
             let ask = parts.next() == Some("1");
             let engine = state(|st| st.engine.clone());
@@ -978,6 +986,11 @@ fn on_page(text: &str) {
         }
         "set" if idle => {
             let (Some(key), Some(value)) = (parts.next(), parts.next()) else { return };
+            // Nothing that needs files not fetched yet (their buttons are off too).
+            if !settings::can_pick(key, value) {
+                send_state();
+                return;
+            }
             let on = value == "1";
             state(|st| {
                 let c = &mut st.cfg;
@@ -1114,6 +1127,17 @@ fn on_event(event: Event) {
                 send_status(&format!("{}: {why}", t("Falhou", "Failed")), "err");
             }
             count();
+        }
+        Event::AmdFetched(result) => {
+            state(|st| {
+                st.busy = Busy::Idle;
+                st.phase.clear();
+            });
+            send_state();
+            match result {
+                Ok(()) => send_status(t("AMD FSR instalado. Escolha FSR no Upscaler.", "AMD FSR installed. Pick FSR as the upscaler."), "ok"),
+                Err(why) => send_status(&format!("{}: {why}", t("Não consegui baixar o AMD FSR", "Could not get AMD FSR")), "err"),
+            }
         }
         Event::NvidiaFetched(result) => {
             state(|st| {

@@ -422,7 +422,8 @@ fn near() -> Vec<PathBuf> {
     dirs
 }
 
-/// AMD's FidelityFX for PC (MIT, shipped in `fidelityfx\`): its upscaler and frame generation.
+/// AMD's FidelityFX for PC (MIT, in `fidelityfx\`, fetched by the launcher's
+/// button, `work::get_amd`): its upscaler (FSR 3.1, and FSR 4 on RX 9000) and frame generation.
 pub fn fidelityfx_dir() -> Option<PathBuf> {
     near()
         .into_iter()
@@ -437,6 +438,20 @@ pub fn streamline_dir() -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join(r"nvidia-sdk\Streamline\bin\x64"))
         .find(|d| d.join("sl.interposer.dll").is_file() && d.join("nvngx_dlss.dll").is_file())
+}
+
+/// Whether the setting `key` may be set to `value`: AMD FSR (as the upscaler
+/// or its frame generation) only once its files are fetched, DLSS likewise.
+pub fn can_pick(key: &str, value: &str) -> bool {
+    pickable(key, value, fidelityfx_dir().is_some(), streamline_dir().is_some())
+}
+
+fn pickable(key: &str, value: &str, fsr: bool, dlss: bool) -> bool {
+    match (key, value) {
+        ("upscaler", "fsr") | ("framegen", "amd") => fsr,
+        ("upscaler", "dlss") | ("framegen", "2" | "3" | "4" | "5" | "6") => dlss,
+        _ => true,
+    }
 }
 
 /// What runs from the launcher's choices, once what is missing is left out:
@@ -483,6 +498,11 @@ fn upscaling(cfg: &Config) -> Vec<(String, String)> {
         _ => "quality",
     };
     let dlss_fg = framegen != "0" && framegen != "amd";
+    // What the F1 menu may offer: only the upscalers whose files are there.
+    let mut offered = vec!["game"];
+    offered.extend(fidelityfx_dir().map(|_| "fsr"));
+    offered.extend(streamline_dir().map(|_| "dlss"));
+    put("VICTORY_UPSCALERS", offered.join(","));
     match upscaler {
         "fsr" => {
             if let Some(dir) = fidelityfx_dir() {
@@ -527,7 +547,26 @@ fn pool_discard(total: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_test_environment, pool_discard};
+    use super::{parse_test_environment, pickable, pool_discard};
+
+    #[test]
+    fn only_what_is_fetched_can_be_picked() {
+        // Nothing fetched: the game's upscaler, no frame generation.
+        assert!(pickable("upscaler", "game", false, false));
+        assert!(!pickable("upscaler", "fsr", false, false));
+        assert!(!pickable("upscaler", "dlss", false, false));
+        assert!(!pickable("framegen", "amd", false, false));
+        assert!(!pickable("framegen", "2", false, false));
+        assert!(pickable("framegen", "0", false, false));
+        // AMD's only.
+        assert!(pickable("upscaler", "fsr", true, false) && pickable("framegen", "amd", true, false));
+        assert!(!pickable("upscaler", "dlss", true, false) && !pickable("framegen", "4", true, false));
+        // NVIDIA's only.
+        assert!(pickable("upscaler", "dlss", false, true) && pickable("framegen", "6", false, true));
+        assert!(!pickable("upscaler", "fsr", false, true));
+        // Other settings are never held back.
+        assert!(pickable("render_scale", "performance", false, false));
+    }
 
     #[test]
     fn pool_pages_are_given_back_only_on_a_small_pc() {

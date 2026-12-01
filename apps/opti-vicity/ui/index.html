@@ -408,8 +408,9 @@
           <div class="seg" data-set="small_card"><button data-v="0">12 GB+</button><button data-v="1">8 GB</button></div></div>
       </div>
       <div class="sec" id="s-v"><h3 data-en="Graphics">Gráficos</h3><p class="lead" data-en="Upscaling and frame generation. F1 in the game changes them too.">Upscaler e geração de quadros. No jogo, o F1 também muda estas opções.</p>
-        <div class="row"><div class="t"><b>Upscaler</b><span data-en="The game's FSR takes Quality only; AMD FSR 3.1 and DLSS take every scale">O FSR do jogo só aceita Qualidade; AMD FSR 3.1 e DLSS aceitam todas as escalas</span></div>
-          <div class="seg" data-set="upscaler"><button data-v="game" data-en="The game's">Do jogo</button><button data-v="fsr">FSR 3.1</button><button data-v="dlss">DLSS</button></div></div>
+        <div class="row"><div class="t"><b>Upscaler</b><span data-en="The game's FSR takes Quality only; AMD FSR and DLSS take every scale (fetch their files below first)">O FSR do jogo só aceita Qualidade; AMD FSR e DLSS aceitam todas as escalas (baixe os arquivos deles abaixo antes)</span></div>
+          <div class="seg" data-set="upscaler"><button data-v="game" data-en="The game's">Do jogo</button><button data-v="fsr">AMD FSR</button><button data-v="dlss">DLSS</button></div></div>
+        <div class="row"><div class="t"><b data-en="AMD FSR files">Arquivos do AMD FSR</b><span id="fsrS"></span></div><button class="btn sm" id="fsrBtn" onclick="send('amd')"></button></div>
         <div class="row"><div class="t"><b data-en="DLSS files">Arquivos do DLSS</b><span id="dlssS"></span></div><button class="btn sm" id="dlssBtn" onclick="send('nvidia')"></button></div>
         <div class="row"><div class="t"><b data-en="Render scale">Escala de renderização</b><span data-en="Lower = faster and softer">Menor = mais rápido e menos nítido</span></div>
           <select class="sm" data-set="render_scale">
@@ -581,6 +582,16 @@ function render(){
   $('dlssS').textContent =S.dlss ? L('Instalados','Installed') : L('Não vêm com o opti-vicity: baixados do GitHub da NVIDIA (~70 MB, licença da NVIDIA)','They do not come with opti-vicity: fetched from NVIDIA\'s GitHub (~70 MB, NVIDIA\'s licence)');
   $('dlssBtn').textContent = S.dlss ? L('Instalados','Installed') : L('Baixar','Get');
   $('dlssBtn').disabled = S.dlss || busy !== 'idle';
+  $('fsrS').textContent = S.fsr ? L('Instalados · FSR 3.1, e FSR 4 nas Radeon RX 9000','Installed · FSR 3.1, and FSR 4 on Radeon RX 9000') : L('Baixados do GitHub da AMD (~87 MB, licença MIT): FSR 3.1, e FSR 4 nas Radeon RX 9000','Fetched from AMD\x27s GitHub (~87 MB, MIT licence): FSR 3.1, and FSR 4 on Radeon RX 9000');
+  $('fsrBtn').textContent = S.fsr ? L('Instalados','Installed') : L('Baixar','Get');
+  $('fsrBtn').disabled = S.fsr || busy !== 'idle';
+  // What needs files not fetched yet cannot be picked (the launcher refuses it too).
+  const missing = v => (v === 'fsr' || v === 'amd') ? !S.fsr : /^(dlss|[2-6])$/.test(v) ? !S.dlss : false;
+  document.querySelectorAll('.seg[data-set=upscaler] button, select[data-set=framegen] option').forEach(el => {
+    const off = missing(el.dataset.v || el.value);
+    if (el.tagName === 'OPTION') el.disabled = off; else if (off) el.disabled = true;
+    el.title = off ? L('Baixe os arquivos dele primeiro','Fetch its files first') : '';
+  });
   $('shStatus').textContent = S.firstSession ? L('Nenhum shader anotado ainda: jogue uma vez e volte aqui.','No shaders written down yet: play once and come back.')
     : li ? `${num(li.done)} ${L('de','of')} ${num(li.known)} ${L('prontos','ready')}` + (li.left >= 1000 ? ` · ~${minutes(li.left)} min ${L('para o resto','for the rest')}` : '') : (S.counting ? L('Contando…','Counting…') : '—');
   $('askSw').classList.toggle('on', !S.noask);
@@ -882,7 +893,7 @@ function demo(cmd){
   if (cmd !== 'ready') return;
   onMessage({t:'state', lang:'pt', build:'demo', busy:'idle', runAfter:false, engine:true, game:'F:\\Jogos\\videogame', gameOk:true,
     cfg:{series_x:false, overlay:true, small_card:false, mouse:1, diagnostic:false, upscaler:'fsr', render_scale:'quality', framegen:'amd'},
-    dlss:false, shaders:{known:83612, left:80500}, counting:false, firstSession:false, firstRun:/first/.test(location.hash), preload:{bytes:1.6*1073741824, own:true}, noask:false, nvidia:true, dxcache: 9.2*1073741824,
+    dlss:false, fsr:true, shaders:{known:83612, left:80500}, counting:false, firstSession:false, firstRun:/first/.test(location.hash), preload:{bytes:1.6*1073741824, own:true}, noask:false, nvidia:true, dxcache: 9.2*1073741824,
     pc:{gpu:'NVIDIA GeForce RTX 3080 Ti', cpu:'AMD Ryzen 7 5800X3D 8-Core Processor', vram:12*1073741824, ram:32*1073741824, threads:16}});
   onMessage({t:'ram', total:32*1073741824, avail:21*1073741824, wanted:20*1073741824, warn:false, top:[]});
   // (#run: the first run plays by itself; #settings / #controls: that card open.)

@@ -921,9 +921,14 @@ mod ui {
         let (upscaler, render_scale, framegen) =
             (pick(c.upscaler, &UPSCALERS), pick(c.scale, &SCALES), pick(c.framegen, &FRAMEGENS));
         state(|st| {
-            st.cfg.upscaler = upscaler;
+            // Nothing that needs files not fetched yet: the choice stays as it was.
+            if settings::can_pick("upscaler", &upscaler) {
+                st.cfg.upscaler = upscaler;
+            }
             st.cfg.render_scale = render_scale;
-            st.cfg.framegen = framegen;
+            if settings::can_pick("framegen", &framegen) {
+                st.cfg.framegen = framegen;
+            }
             st.cfg.series_x = series_x;
             st.cfg.overlay = overlay;
             st.cfg.diagnostic = diagnostic;
@@ -1101,6 +1106,18 @@ mod ui {
                 set_marquee(c.progress, false);
                 refresh();
                 status(&format!("{}: {why}", t("Falhou", "Failed")), RED);
+            }
+            Event::AmdFetched(result) => {
+                state(|st| {
+                    st.busy = Busy::Idle;
+                    st.phase.clear();
+                });
+                set_marquee(c.progress, false);
+                refresh();
+                match result {
+                    Ok(()) => status(t("AMD FSR instalado.", "AMD FSR installed."), GREEN),
+                    Err(why) => status(&format!("{}: {why}", t("Não consegui baixar o AMD FSR", "Could not get AMD FSR")), RED),
+                }
             }
             Event::NvidiaFetched(result) => {
                 state(|st| {

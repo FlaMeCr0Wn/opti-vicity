@@ -66,21 +66,37 @@ pub(crate) struct Item {
 /// The frame generation values: off, AMD's (2x), DLSS's 2x to 6x.
 const FG_DLSS: [&str; 5] = ["2", "3", "4", "5", "6"];
 
+/// Whether the upscaler `name` ("fsr", "dlss") may be offered: the launcher
+/// names those whose files it has fetched (`VICTORY_UPSCALERS=game,fsr,dlss`);
+/// without that list (the engine run by hand), all of them.
+fn offered(name: &str) -> bool {
+    offered_in(std::env::var("VICTORY_UPSCALERS").ok().as_deref(), name)
+}
+
+fn offered_in(list: Option<&str>, name: &str) -> bool {
+    list.is_none_or(|list| list.split(',').any(|n| n.trim().eq_ignore_ascii_case(name)))
+}
+
 fn items() -> Vec<Item> {
     let owned = |v: &[(&'static str, &str)]| v.iter().map(|&(a, b)| (a, b.to_owned())).collect::<Vec<_>>();
-    let mut framegen = vec![("0", t("DESLIGADA", "OFF").to_owned()), ("amd", "AMD FSR 3  (2x)".to_owned())];
-    framegen.extend(FG_DLSS.iter().map(|&x| (x, format!("DLSS  {x}x{}", if x == "6" { t("  (máx.)", "  (most)") } else { "" }))));
+    let (fsr, dlss) = (offered("fsr"), offered("dlss"));
+    let mut framegen = vec![("0", t("DESLIGADA", "OFF").to_owned())];
+    if fsr {
+        framegen.push(("amd", "AMD FSR 3  (2x)".to_owned()));
+    }
+    if dlss {
+        framegen.extend(FG_DLSS.iter().map(|&x| (x, format!("DLSS  {x}x{}", if x == "6" { t("  (máx.)", "  (most)") } else { "" }))));
+    }
+    let mut upscalers = owned(&[("game", t("DO JOGO (FSR do console)", "THE GAME'S (console FSR)"))]);
+    if fsr {
+        upscalers.push(("fsr", "AMD FSR (PC)".to_owned()));
+    }
+    if dlss {
+        upscalers.push(("dlss", t("NVIDIA DLSS (RTX)", "NVIDIA DLSS (RTX)").to_owned()));
+    }
     vec![
         Item { key: "framegen", label: t("Geração de quadros (FG)", "Frame generation (FG)"), values: framegen },
-        Item {
-            key: "upscaler",
-            label: t("Upscaler", "Upscaler"),
-            values: owned(&[
-                ("game", t("DO JOGO (FSR do console)", "THE GAME'S (console FSR)")),
-                ("fsr", "AMD FSR 3.1 (PC)"),
-                ("dlss", t("NVIDIA DLSS (RTX)", "NVIDIA DLSS (RTX)")),
-            ]),
-        },
+        Item { key: "upscaler", label: t("Upscaler", "Upscaler"), values: upscalers },
         Item {
             key: "render_scale",
             label: t("Resolução interna", "Render resolution"),
@@ -356,6 +372,15 @@ pub(crate) fn with<R>(f: impl FnOnce(&Menu) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_upscalers_the_launcher_names_are_offered() {
+        assert!(offered_in(None, "dlss") && offered_in(None, "fsr"));
+        assert!(offered_in(Some("game,fsr"), "fsr"));
+        assert!(!offered_in(Some("game,fsr"), "dlss"));
+        assert!(!offered_in(Some("game"), "fsr"));
+        assert!(offered_in(Some("game, DLSS"), "dlss"));
+    }
 
     #[test]
     fn values_cycle_both_ways() {
