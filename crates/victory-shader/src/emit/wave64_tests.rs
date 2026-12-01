@@ -1503,3 +1503,96 @@ fn partial_dispatch_with_a_cross_half_wave_op_runs_in_32_lane_waves() {
     }
     eprintln!("ran on the hardware device: partial counts 45, 1, 33, 0 exact in 32-lane waves");
 }
+
+// ---- the water fixes ported from Skunk: loops a host wave leaves together, the first
+// thread's set-up of shared memory ----
+
+/// Every thread loops (t & 3) + 1 times, its lanes leaving the loop one by one on their own
+/// bit (`s_and_b64 exec, exec, vcc`, `s_cbranch_execnz`); after the loop the wave reads its
+/// first lane's sum. The loop's branch is the one taken by each host wave together
+/// (`lower::loop_branches`), and with it so taken the program lowers for 32-lane waves.
+#[test]
+fn a_loops_closing_branch_is_taken_by_each_host_wave_together() {
+    let mut w = vec![
+        vop2(0x1B, 3, k(3), 0), // v_and_b32 v3, 3, v0
+        vop2(0x25, 3, k(1), 3), // v_add_nc_u32 v3, 1, v3: the rounds
+        vop1(0x01, 4, k(0)),    // v_mov_b32 v4, 0
+        sop1(0x04, 20, EXEC),   // s_mov_b64 s[20:21], exec
+        vop2(0x25, 4, v(0), 4), // loop: v_add_nc_u32 v4, v0, v4
+        vop2(0x25, 3, 193, 3),  // v_add_nc_u32 v3, -1, v3
+        vopc(0xC5, k(0), 3),    // v_cmp_ne_u32 vcc, 0, v3
+        sop2(0x0F, EXEC, EXEC, VCC), // s_and_b64 exec, exec, vcc
+        sopp(0x09, -5),         // s_cbranch_execnz loop
+        sop1(0x04, EXEC, 20),   // s_mov_b64 exec, s[20:21]
+        vop1(0x02, 6, v(4)),    // v_readfirstlane_b32 s6, v4
+        vop1(0x01, 5, 6),       // v_mov_b32 v5, s6
+    ];
+    w.extend(stores([4, 5, 4, 5]));
+    let native = native(&w);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    assert!(st.host_wide.is_empty());
+    let loops = lower::loop_branches(&p, &st);
+    assert_eq!(loops.len(), 1, "the loop's one closing branch");
+    let latch = *loops.iter().next().unwrap();
+    assert!(p.blocks[latch].insts.last().is_some_and(|i| i.name() == "s_cbranch_execnz"));
+    let host = structure::structure_wide_host(&p, &st.wide, &loops).expect("structure_wide_host");
+    assert_eq!(host.host_wide, loops);
+    assert!(host.wide.contains(&latch));
+    // (taken by the host wave, the branch is no longer one to take this way)
+    assert!(lower::loop_branches(&p, &host).is_empty());
+    let res = resource::track(&p, &native.layout, native.stage, Some(&host)).expect("resource::track");
+    let io = io::raise(&p, &native).expect("io::raise");
+    let was = lower::TEST_HOST_WAVE.replace(Some(32));
+    let lowered = lower::lower(&lower::Parts {
+        native: &native,
+        p: &p,
+        st: &host,
+        io: &io,
+        res: &res,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        prims: Vec::new(),
+        mesh_stride: 0,
+    });
+    lower::TEST_HOST_WAVE.set(was);
+    let lowered = lowered.unwrap_or_else(|e| panic!("lowered with the loop's branch per host wave: {e}"));
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        v.validate(&mut lowered.dxil.clone()).unwrap_or_else(|e| panic!("DXIL validation: {e}"));
+    }
+}
+
+/// Lane 0 leaves first (`v_cmpx_lt_u32 exec, 0, v0`); then the group's first thread is to
+/// write -1 to dword 0 of shared memory (`v_cmpx_eq_u32 exec, 0, v0`, constants moved in,
+/// `ds_write_b32`). That write is taken as the group's set-up (done by the first thread
+/// whether its lane runs); one whose data is not a constant is not.
+#[test]
+fn the_first_threads_set_up_of_shared_memory_is_found() {
+    let program = |data: u32| {
+        let mut w = vec![
+            sop1(0x04, 22, EXEC), // s_mov_b64 s[22:23], exec
+            vopc(0xD1, k(0), 0),  // v_cmpx_lt_u32 exec, 0, v0: lane 0 leaves
+            vopc(0xD2, k(0), 0),  // v_cmpx_eq_u32 exec, 0, v0: the first thread
+            vop1(0x01, 11, k(0)), // v_mov_b32 v11, 0: the address
+            vop1(0x01, 12, 193),  // v_mov_b32 v12, -1
+        ];
+        w.extend(ds(0x0D, 0, 11, data, 0)); // ds_write_b32 v11, v<data>
+        w.extend([
+            sop1(0x04, EXEC, 22), // s_mov_b64 exec, s[22:23]
+        ]);
+        w.extend(ds(0x36, 4, 11, 0, 0)); // ds_read_b32 v4, v11
+        w.extend(stores([4, 4, 4, 4]));
+        native_with(&w, true, 64, 512)
+    };
+    let matched = |native: &NativeProgram| {
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let before = lower::TEST_FIRST_INIT.get();
+        lowered_on(native, &p, &HashSet::new(), 64).unwrap_or_else(|e| panic!("lowered: {e}"));
+        lower::TEST_FIRST_INIT.get() - before
+    };
+    if std::env::var("VICTORY_LDS_FIRST_INIT").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
+    assert_eq!(matched(&program(12)), 1, "constants: the set-up");
+    assert_eq!(matched(&program(0)), 0, "the thread's own index: an ordinary write");
+}

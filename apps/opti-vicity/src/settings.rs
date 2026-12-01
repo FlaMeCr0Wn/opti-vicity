@@ -315,8 +315,11 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         // No ray tracing: the stand-in ambient light.
         ("VICTORY_AMBIENT", "0.8"),
         ("VICTORY_AMBIENT_AIR", "1.5"),
-        // First visits: wait up to 2 s for a pipeline still compiling instead of skipping the draw.
-        ("VICTORY_PIPELINE_WAIT_MS", "2000"),
+        ("VICTORY_AMBIENT_SPECULAR", "1"),
+        // Wait up to 0.5 s for a pipeline still compiling, then drop its draws until it is made
+        // (as Skunk does). 2 s froze the game after skipped cutscenes; with the prepared pack
+        // few pipelines are missing, so dropped draws are rare.
+        ("VICTORY_PIPELINE_WAIT_MS", "500"),
         // VICTORY_LIBRARY_STATIC_SAMPLERS is left unset: pipelines with static
         // samplers come from the library by the places of their samplers,
         // checked on the card every run (`victory_gpu::pipeline::places`).
@@ -327,6 +330,31 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         // light), and texture reuploads went 54 -> 34 with no fps cost. The
         // translator keys its cache on it, so turning it on translates again.
         ("VICTORY_ONE_MODE_PER_REGISTER", "1"),
+        // Ported from Skunk (GPL-3.0), set as Skunk runs them. Turned on together after one
+        // test on the same build (2026-12-01): heavy scenes (6-10k draws) about 10% faster,
+        // the texture brake on 3% of the time instead of 6%, the game's peak 23.4 GB
+        // instead of 25.7, one frame over 1 s instead of three.
+        // Helper threads take the list burying and the landed lists' reset off the
+        // submitting thread.
+        ("VICTORY_BURY_THREAD", "1"),
+        ("VICTORY_LAND_HELPER", "1"),
+        // How the streaming answers a short memory: the pressure mode always on, its cuts
+        // by the card's room, one out-of-memory shrinking uploads instead of stopping them,
+        // and the lean room for render targets (cards of 8 GB or less only).
+        ("VICTORY_HOST_PRESSURE", "on"),
+        ("VICTORY_PRESSURE_BY_CARD", "1"),
+        ("VICTORY_OOM_SOFT", "1"),
+        ("VICTORY_STREAM_RESERVE", "1"),
+        // Uploads ahead by the PC's free memory; DirectStorage's workers below the frame's
+        // threads (no boost while reads pile up, as Skunk).
+        ("VICTORY_AHEAD_WIDE", "1"),
+        ("VICTORY_DSTORAGE_PRIORITY", "-1"),
+        // The view tables: placed views kept as normal ones, at most 2^20 views without an
+        // owner (kept for the run they grew to 16.7 GB in 70 minutes), buffer reads where
+        // the copy put them.
+        ("VICTORY_PLACED_NORMAL", "1"),
+        ("VICTORY_OWNERLESS_VIEWS", "1048576"),
+        ("VICTORY_PLACED_READS", "1"),
     ];
     set.extend(fixed.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
     set.push((

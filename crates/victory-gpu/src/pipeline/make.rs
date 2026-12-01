@@ -99,17 +99,21 @@ fn family(shaders: &[Arc<Shader>]) -> Option<usize> {
 
 /// The light in the water's volume, in tiles (`water_shading:CS_TransmissionVolumetrics_Tiled`
 /// and `_Tiled_LocalLights`): programs of one 64-lane wave a group, which a host of 32-lane
-/// waves (NVIDIA) gets in the wave-wide form only. In that form they leave whole tiles of open
-/// water dark, around boats, along shores and under bridges, and take about 15 ms of the card a
-/// frame. Left out there, the water has no light of its own depth (darker, bluer) and no
-/// blocks; `VICTORY_WATER_LIGHT=1` runs them as before. Ported from trustno1-coder/VIctory-NVIDIA
-/// 35c1560 (GPL-3.0-or-later), which measured 25 fps with them and 30 without on its first boat
-/// ride (RTX 5070); fxceless/victory-fork names the same two programs.
+/// waves (NVIDIA) gets in the wave-wide form only. In that form they used to leave whole tiles
+/// of open water dark, around boats, along shores and under bridges, and took about 15 ms of
+/// the card a frame (trustno1-coder/VIctory-NVIDIA 35c1560, GPL-3.0-or-later, measured 25 fps
+/// with them and 30 without on its first boat ride, RTX 5070; fxceless/victory-fork names the
+/// same two programs), so they were left out on such cards. The translator now has Skunk's
+/// (GPL-3.0) fixes for those tiles (`victory_shader`: loops a host wave leaves together,
+/// `VICTORY_LOOPS_WAVE`; the first thread's set-up of shared memory, `VICTORY_LDS_FIRST_INIT`;
+/// skips kept around loops that never end without lanes, `VICTORY_STALL_SKIPS`), so they run,
+/// as in Skunk. `VICTORY_WATER_LIGHT=0` leaves them out again (no light of the water's own
+/// depth: darker, bluer water, and the frame time back); any other value, or none, runs them.
 const WATER_LIGHT: [&str; 2] = ["5dc3b25986622949", "6f225b641c5b0708"];
 
 fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    !*ASKED.get_or_init(|| std::env::var_os("VICTORY_WATER_LIGHT").is_some_and(|v| v == "1"))
+    *ASKED.get_or_init(|| std::env::var_os("VICTORY_WATER_LIGHT").is_some_and(|v| v == "0"))
         && victory_shader::emit::host_settings()[0] == 32
         && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
@@ -117,8 +121,8 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
 fn left_out(family: Option<usize>, shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if water_light_left_out(shaders) {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!("the water's tiled light left out on this card (dark blocks; VICTORY_WATER_LIGHT=1 runs it)"));
-        return Some("the water's tiled light on a host of 32-lane waves (dark blocks; VICTORY_WATER_LIGHT=1 runs it), left out");
+        ONCE.call_once(|| tracing::warn!("the water's tiled light left out on this card (VICTORY_WATER_LIGHT=0; unset it to run it)"));
+        return Some("the water's tiled light on a host of 32-lane waves (VICTORY_WATER_LIGHT=0), left out");
     }
     static SKIP_RT_RESOLVE: OnceLock<bool> = OnceLock::new();
     let skip_rt = *SKIP_RT_RESOLVE.get_or_init(|| {
@@ -138,20 +142,16 @@ fn left_out(family: Option<usize>, shaders: &[Arc<Shader>]) -> Option<&'static s
     if skip_rt && family == Some(0) {
         return Some("shades ray-tracing hits without BVH, left out (VICTORY_RT_RESOLVE=1: made)");
     }
+    // The screen probes' ray activation is made even without the structure builder: left out,
+    // the probes kept stale values and surfaces lit mostly by them took a magenta or violet cast
+    // (papers on a wall, irises, the prison's glow), at no frame-rate gain. Ported from Skunk
+    // (GPL-3.0), which bisected it with a tester (its public issue #2, 2026-11-27).
+    // `VICTORY_ACTIVATE_RAYS=0`: left out, as before.
     static SKIP_ACTIVATE_RAYS: OnceLock<bool> = OnceLock::new();
-    let skip_activate = *SKIP_ACTIVATE_RAYS.get_or_init(|| {
-        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
-        if builder {
-            return std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0");
-        }
-        // (Fox T) `VICTORY_PROBE_RAYS=1`: made, against empty structures.
-        if victory_shader::emit::probe_rays() {
-            return false;
-        }
-        std::env::var_os("VICTORY_ACTIVATE_RAYS").is_none_or(|v| v == "0")
-    });
+    let skip_activate =
+        *SKIP_ACTIVATE_RAYS.get_or_init(|| std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0"));
     if skip_activate && family == Some(1) {
-        return Some("ray activation shader without BVH, left out (VICTORY_ACTIVATE_RAYS=1: made)");
+        return Some("ray activation shader without BVH, left out (VICTORY_ACTIVATE_RAYS=0)");
     }
     None
 }

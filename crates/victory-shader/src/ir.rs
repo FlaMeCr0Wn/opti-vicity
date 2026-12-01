@@ -21,6 +21,10 @@ use std::collections::{HashMap, HashSet};
 use crate::ShaderError;
 use crate::gfx10::{self, Fields, Flow, Instruction, Operand};
 
+/// Skips that must stay around a loop that never ends with no lane left.
+#[path = "ir_stalls.rs"]
+mod stalls;
+
 /// One register dword. Scalar codes as in [`Operand::Scalar`]: 0-105 SGPRs,
 /// 106/107 VCC, 108-123 trap temporaries, 124 M0, 126/127 EXEC. Codes from
 /// [`PARKED`] up are scalars the compiler parked in VGPR lanes (`unspill`):
@@ -1043,6 +1047,17 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         if !deep && join.preds.iter().any(|&q| q != b && !inside[q]) {
             return None;
         }
+        // A loop in the region that never ends with no lane left: the skip stays
+        // (`ir_stalls`, ported from Skunk).
+        if stalls::stalls(p, b, target, first, &inside) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "WAVE64-SKIP kept at {:#x}: a loop behind it does not end with no lane left",
+                    p.blocks[target].offset.min(p.blocks[first].offset)
+                );
+            }
+            return None;
+        }
         Some(inside)
     };
     let mut blocks = p.blocks.clone();
@@ -1920,6 +1935,44 @@ mod tests {
         let idle = skip(&[SET, USE], &[0xBEFE_0406, 0xBEFE_040C, 0x7E04_0200]);
         assert!(without_skips(&idle, false).is_none());
         assert_eq!(skips(&without_skips(&idle, true).expect("left out")), 0);
+    }
+
+    /// A loop inside the skipped region whose exit test (`s_cmp`, then `s_cbranch_scc0` back)
+    /// sits behind an inner `s_cbranch_execz`: with no lane left the inner skip is always
+    /// taken, SCC is then the inner mask operation's "no lane", and the loop goes round for
+    /// ever. The outer skip stays. With the test in the loop's own path it may go.
+    #[test]
+    fn a_skip_around_a_loop_that_never_ends_without_lanes_stays() {
+        if std::env::var_os("VICTORY_STALL_SKIPS").is_some_and(|v| v == "0") {
+            return;
+        }
+        const FIRST: u32 = 0x7E04_0500; // v_readfirstlane_b32 s2, v0
+        const TEST: u32 = 0xBF09_0102; // s_cmp_ge_u32 s2, s1
+        let stalls = skip(
+            &[
+                0x7D88_0001, // loop: v_cmp_gt_u32 vcc, s1, v0
+                0xBE8E_246A, // s_and_saveexec_b64 s[14:15], vcc
+                0xBF88_0002, // s_cbranch_execz past the test
+                FIRST,
+                TEST,
+                0xBEFE_040E, // s_mov_b64 exec, s[14:15]
+                0xBF84_FFF9, // s_cbranch_scc0 loop
+            ],
+            &[],
+        );
+        assert_eq!(skips(&stalls), 2);
+        // (the inner skip stays anyway: its SCC is read after it)
+        assert_eq!(without_skips(&stalls, true).map_or(2, |q| skips(&q)), 2);
+        let ends = skip(
+            &[
+                FIRST,       // loop
+                TEST,
+                0xBF84_FFFD, // s_cbranch_scc0 loop
+            ],
+            &[],
+        );
+        assert_eq!(skips(&ends), 1);
+        assert_eq!(skips(&without_skips(&ends, true).expect("left out")), 0);
     }
 
     #[test]

@@ -1257,7 +1257,12 @@ fn paired(
     lower::with_paired_lanes(|| emit_program(c, native, p, &st, io, res))
 }
 
-/// The translated program, and the wave size it requires of the host.
+/// The translated program, and the wave size it requires of the host: [`emit_program_plain`],
+/// and for a program that comes out depending on the host's waves, once more with the per-lane
+/// branches that close or leave its loops taken by each host wave together
+/// ([`lower::loop_branches`], [`structure::structure_wide_host`]); that form is the one given
+/// when it needs no wider waves. Ported from Skunk (GPL-3.0): the title's water tiles that
+/// stayed dark on NVIDIA, where lanes that leave a loop early run on as a wave of their own.
 fn emit_program(
     c: &Container,
     native: &NativeProgram,
@@ -1266,7 +1271,58 @@ fn emit_program(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
-    let sig = |fourcc| -> Result<Vec<container::SigElement>, ShaderError> {
+    let first = emit_program_plain(c, native, p, st, io, res);
+    let Ok((_, Some(wave))) = &first else {
+        return first;
+    };
+    let value = std::env::var("VICTORY_LOOPS_WAVE").ok();
+    let wanted =
+        lower::loops_wave(value.as_deref(), native.stage == HwStage::Cs, native.wave64, lower::host_max_wave());
+    if !wanted || !st.host_wide.is_empty() {
+        return first;
+    }
+    let loops = lower::loop_branches(p, st);
+    if loops.is_empty() {
+        return first;
+    }
+    let needs = lower::take_needs();
+    let again = structure::structure_wide_host(p, &st.wide, &loops).and_then(|st| {
+        let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+        emit_program_plain(c, native, p, &st, io, &res)
+    });
+    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+    match again {
+        Ok((shader, Some(w))) if w <= *wave => {
+            if why {
+                eprintln!("WAVE-LOOPS {} loop branches taken by each host wave together", loops.len());
+            }
+            lower::take_needs();
+            Ok((shader, Some(w)))
+        }
+        other => {
+            if why {
+                let what = match &other {
+                    Ok((_, w)) => format!("wave {w:?}"),
+                    Err(e) => e.to_string(),
+                };
+                eprintln!("WAVE-LOOPS not taken ({} loop branches): {what}", loops.len());
+            }
+            lower::set_needs(needs);
+            first
+        }
+    }
+}
+
+/// The translated program as `st` has it, and the wave size it requires of the host.
+fn emit_program_plain(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<(HostShader, Option<u32>), ShaderError> {
+    let sig =|fourcc| -> Result<Vec<container::SigElement>, ShaderError> {
         match c.part(fourcc) {
             Some(part) => signature(part.data),
             None => Ok(Vec::new()),

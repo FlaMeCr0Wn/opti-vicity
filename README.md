@@ -165,9 +165,14 @@ it:
 - **F1 options menu** (`crates/victory-gpu/src/menu.rs`, drawn by the overlay thread), after VIctory-NVIDIA's: frame
   generation (live), upscaler, render scale, console and the overlay; saved into `launcher.ini`, and "save and restart"
   ends the game with code 82 for the launcher to start it again.
-- **Open water without dark blocks on NVIDIA** (`crates/victory-gpu/src/pipeline/make.rs`, from VIctory-NVIDIA 35c1560):
-  the water's two tiled light programs leave whole tiles of the sea dark on 32-lane cards and are left out there
-  (darker, bluer water; `VICTORY_WATER_LIGHT=1` runs them).
+- **Open water without dark blocks on NVIDIA** (`crates/victory-shader/src/emit/loop_waves.rs`, `lds_first_init.rs`,
+  `ir_stalls.rs`, from Skunk, GPL-3.0): the water's two tiled light programs left whole tiles of the sea dark on
+  32-lane cards; the translator now has a host wave leave their loops together, the first thread set up shared memory
+  and a skip kept around a loop that never ends without lanes, so they run there too (`VICTORY_WATER_LIGHT=0` leaves
+  them out, as VIctory-NVIDIA 35c1560 did).
+- **Reflections where the title's rays find nothing** (`crates/victory-gpu/src/ambient.rs`, from Skunk): after each
+  ray-miss pass, an estimate along the reflected direction, on opaque surfaces and glass (`VICTORY_AMBIENT_SPECULAR`,
+  set by the launcher).
 - **Crash notice in the launcher** (`apps/opti-vicity/src/crash.rs`): when the game closes with an error, the launcher
   reads `game.log` and shows the cause, what to try and the log's lines (exception and stack, engine error, lost device,
   full paging file, memory refused with `0x8007000E`); Ctrl+C copies it.
