@@ -277,7 +277,6 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_JOIN_PARTS", "8"),
         ("VICTORY_UPLOAD_AHEAD", "1"),
         ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
-        ("VICTORY_POOL_DISCARD", "1"),
         ("VICTORY_FILL_TITLE", "1"),
         ("VICTORY_PARTIAL_DELTA", "1"),
         ("VICTORY_BAKE_DELTA", "1"),
@@ -324,6 +323,10 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
         ("VICTORY_ONE_MODE_PER_REGISTER", "1"),
     ];
     set.extend(fixed.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
+    set.push((
+        "VICTORY_POOL_DISCARD".into(),
+        if pool_discard(crate::ram::sample().total) { "1" } else { "0" }.into(),
+    ));
     set.push((
         "VICTORY_TEXTURE_MIP_DROP".into(),
         if cfg.small_card { "1" } else { "0" }.into(),
@@ -501,9 +504,31 @@ fn upscaling(cfg: &Config) -> Vec<(String, String)> {
     set
 }
 
+/// Whether the engine gives back the title's dead pool pages
+/// (`VICTORY_POOL_DISCARD`) on a PC with `total` bytes of RAM: only below
+/// 24 GB (a 16 GB PC). It resets and unlocks them while free RAM is under
+/// 4 GB, so Windows drops them instead of paging the game out; but it holds
+/// the page table's lock meanwhile, and at cutscene cuts the title's new
+/// maps waited on it (2026-11-30). A 32 GB PC seldom pages, so there the
+/// waits are all cost. It frees RAM, not commit: no help against running
+/// out of commit. 0 (RAM not read): on, the safe side.
+fn pool_discard(total: u64) -> bool {
+    total < 24 << 30
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_test_environment;
+    use super::{parse_test_environment, pool_discard};
+
+    #[test]
+    fn pool_pages_are_given_back_only_on_a_small_pc() {
+        const GIB: u64 = 1 << 30;
+        // What Windows reports of 16 and 32 GB (less what the firmware keeps).
+        assert!(pool_discard(15_900 << 20));
+        assert!(!pool_discard(31_900 << 20));
+        assert!(!pool_discard(64 * GIB));
+        assert!(pool_discard(0));
+    }
 
     #[test]
     fn test_environment_takes_only_engine_switches() {
