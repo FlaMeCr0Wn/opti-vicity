@@ -295,6 +295,10 @@
   kbd{font:600 12px/1 Consolas,ui-monospace,monospace;padding:5px 8px;border-radius:7px;background:var(--field);box-shadow:inset 0 -2px 0 rgba(0,0,0,.25);color:#fff;white-space:nowrap}
   kbd.m{color:#ffc2dd}
   .cfoot{margin-top:16px;font-size:12px;color:var(--ink2)}
+  .about p,.about li{font-size:13px;line-height:1.55;color:var(--ink2)} .about p{margin:0 0 8px}
+  .about ol,.about ul{margin:0 0 6px 18px;padding:0} .about li{margin:2px 0}
+  .about b{color:#fff;font-weight:500} .about code{font:12px Consolas,ui-monospace,monospace;color:#ffc2dd}
+  .about .small{font-size:11.5px;color:var(--ink3)}
   @media (max-width:980px){.keys{grid-template-columns:1fr}}
 
   /* Dialogs: the same card, smaller. */
@@ -337,6 +341,7 @@
   <nav class="tools" aria-label="Ferramentas">
     <button id="ctlBtn" aria-label="Controles" onclick="toggleControls()"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 6.5h10a4.5 4.5 0 0 1 4.4 3.6l1 5.4a2.7 2.7 0 0 1-4.6 2.4L15.6 16H8.4l-2.2 1.9a2.7 2.7 0 0 1-4.6-2.4l1-5.4A4.5 4.5 0 0 1 7 6.5z"/><path d="M7.5 9.6v3.4M5.8 11.3h3.4"/><circle cx="15.6" cy="10.4" r=".6" fill="currentColor"/><circle cx="17.6" cy="12.4" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Controls">Controles</span></button>
     <button aria-label="Save" onclick="openSaves()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3"/><path d="M7 21v-7h10v7"/></svg><span class="tip" data-en="Game save">Save do jogo</span></button>
+    <button id="abBtn" aria-label="Leia-me" onclick="toggleAbout()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/></svg><span class="tip" data-en="Read me">Leia-me</span></button>
     <button aria-label="Logs" onclick="send('logs')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span class="tip" data-en="Logs and diagnostics">Logs e diagnóstico</span></button>
     <button class="gear" aria-label="Configurações" onclick="openSheet('g')"><span class="dot" id="railDot" hidden></span><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M19.18 10.22 L21.9 10.59 L21.9 13.41 L19.18 13.78 L18.34 15.82 L20 18 L18 20 L15.82 18.34 L13.78 19.18 L13.41 21.9 L10.59 21.9 L10.22 19.18 L8.18 18.34 L6 20 L4 18 L5.66 15.82 L4.82 13.78 L2.1 13.41 L2.1 10.59 L4.82 10.22 L5.66 8.18 L4 6 L6 4 L8.18 5.66 L10.22 4.82 L10.59 2.1 L13.41 2.1 L13.78 4.82 L15.82 5.66 L18 4 L20 6 L18.34 8.18Z"/><circle cx="12" cy="12" r="3.2"/></svg><span class="tip" data-en="Settings">Configurações</span></button>
     <span class="vsep"></span>
@@ -388,6 +393,13 @@
       <div class="keys" id="keysOpti"></div>
       <div class="cfoot"><span data-en="Mouse speed:">Velocidade do mouse:</span> <button class="link" onclick="toggleControls(false); openSheet('c')" data-en="Settings → Controls">Configurações → Controles</button></div>
     </div>
+  </div></div>
+
+  <!-- Read me: the short guide, in place of a file beside the exe. -->
+  <div class="scrim" id="about"><div class="card">
+    <div class="chead"><svg class="mk" viewBox="0 0 30 24"><path fill="#fff" d="M0 1h6.2l5.2 15.4L16.6 1h6.1L14.6 23H8.3z"/><path fill="#fff" d="M24.2 1H30l-8.1 22h-5.8z"/></svg>
+      <h2 data-en="Read me">Leia-me</h2><button class="x" onclick="toggleAbout(false)" aria-label="Fechar"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
+    <div class="pane about" id="aboutBody" style="padding:4px 34px 30px"></div>
   </div></div>
 
   <!-- Settings: the frames' card. -->
@@ -778,14 +790,47 @@ function renderClean(){
 function clean(){ closeModal('clean'); closeSheet(); send('cacheclear|' + ($('cleanNv').checked ? '1' : '0')); }
 function toggleControls(show){
   const on = show === undefined ? !$('controls').classList.contains('on') : show;
-  if (on) { $('keysGame').innerHTML = keyRows(KEYS_GAME); $('keysOpti').innerHTML = keyRows(KEYS_OPTI); closeSheet(); }
+  if (on) { $('keysGame').innerHTML = keyRows(KEYS_GAME); $('keysOpti').innerHTML = keyRows(KEYS_OPTI); closeSheet(); toggleAbout(false); }
   $('controls').classList.toggle('on', on); $('ctlBtn').classList.toggle('on', on); dim();
 }
-function openSheet(sec){ toggleControls(false); $('sheet').classList.add('on'); showSec(sec); dim(); }
+function openSheet(sec){ toggleControls(false); toggleAbout(false); $('sheet').classList.add('on'); showSec(sec); dim(); }
 function closeSheet(){ $('sheet').classList.remove('on'); dim(); }
-function dim(){ $('win').classList.toggle('dim', $('sheet').classList.contains('on') || $('controls').classList.contains('on')); }
+function toggleAbout(show){
+  const on = show === undefined ? !$('about').classList.contains('on') : show;
+  if (on) { $('aboutBody').innerHTML = aboutHtml(); toggleControls(false); closeSheet(); }
+  $('about').classList.toggle('on', on); $('abBtn').classList.toggle('on', on); dim();
+}
+// The read me: what used to be LEIA-ME.txt beside the exe, short.
+function aboutHtml(){
+  const build = S && S.build ? String(S.build).replace(/[<>&"]/g, '') : '';
+  const h = t => `<h3 class="kh">${t}</h3>`;
+  return `<p class="lead">opti-vicity${build ? ' · build ' + build : ''} · GPL-3.0-or-later · ${L('design e vídeo de fundo: chzin the creator','design and background video: chzin the creator')}</p>`
+  + `<p>${L('<b>Nada do jogo vem aqui.</b> Você precisa do seu próprio dump: a pasta com <code>game_scarlett_master.exe</code>.','<b>No game files come with this.</b> You need your own dump: the folder with <code>game_scarlett_master.exe</code>.')}</p>`
+  + h(L('Como jogar','How to play'))
+  + `<ol><li>${L('Antes de extrair: clique direito no zip › Propriedades › Desbloquear. Deixe <code>opti-vicity.exe</code> e a pasta <code>bin</code> juntos.','Before extracting: right-click the zip › Properties › Unblock. Keep <code>opti-vicity.exe</code> and the <code>bin</code> folder together.')}</li>`
+  + `<li>${L('Escolha a pasta do jogo (ou arraste-a para a janela).','Pick the game folder (or drop it on the window).')}</li>`
+  + `<li>${L('Na engrenagem: placa, upscaler, geração de quadros e mouse. Clique em Jogar.','In the gear: card, upscaler, frame generation and mouse. Press Play.')}</li>`
+  + `<li>${L('Na primeira vez os shaders são traduzidos e depois todos são preparados uma vez (20–60 min, ~3 GB). Se parar no meio, continua de onde parou.','The first time the shaders are translated, then all of them are prepared once (20–60 min, ~3 GB). If stopped, it carries on where it left off.')}</li></ol>`
+  + h(L('O que precisa','What you need'))
+  + `<ul><li>${L('Windows 11 e placa com DirectX 12. 32 GB de RAM recomendado; com menos, deixe um arquivo de paginação grande.','Windows 11 and a DirectX 12 card. 32 GB of RAM recommended; with less, keep a large page file.')}</li>`
+  + `<li>${L('"VCRUNTIME140.dll não encontrado": instale o Visual C++ Redistributable x64 da Microsoft.','"VCRUNTIME140.dll not found": install Microsoft\'s Visual C++ Redistributable x64.')}</li>`
+  + `<li>${L('Erro 4551 (Controle de Aplicativo): o Controle Inteligente de Aplicativos do Windows bloqueia o jogo; o launcher mostra como desativar.','Error 4551 (Application Control): Windows Smart App Control blocks the game; the launcher shows how to turn it off.')}</li></ul>`
+  + h(L('Upscaler e geração de quadros','Upscaling and frame generation'))
+  + `<ul><li>${L('AMD FSR 3.1 e FSR 3 (2x) em qualquer placa; DLSS em placas RTX (geração de quadros DLSS: RTX 40/50). Os arquivos são baixados pelo launcher, do GitHub da AMD e da NVIDIA.','AMD FSR 3.1 and FSR 3 (2x) on any card; DLSS on RTX cards (DLSS frame generation: RTX 40/50). The launcher fetches the files from AMD\'s and NVIDIA\'s GitHub.')}</li>`
+  + `<li>${L('No jogo: <b>F1</b> abre as opções, <b>F10</b> mostra o painel de desempenho, <b>F9</b> prende ou solta o mouse.','In the game: <b>F1</b> opens the options, <b>F10</b> shows the performance panel, <b>F9</b> takes or lets go of the mouse.')}</li></ul>`
+  + h(L('Onde ficam as coisas','Where things are'))
+  + `<ul><li>${L('Saves: <code>%LOCALAPPDATA%\\opti-vicity\\data</code> (botão do disquete).','Saves: <code>%LOCALAPPDATA%\\opti-vicity\\data</code> (the floppy button).')}</li>`
+  + `<li>${L('Configuração, cache e logs: <code>%LOCALAPPDATA%\\opti-vicity</code> (botão Logs).','Settings, cache and logs: <code>%LOCALAPPDATA%\\opti-vicity</code> (the Logs button).')}</li>`
+  + `<li>${L('Se o jogo fechar com erro, o launcher lê o log e mostra a causa e o que tentar.','If the game closes with an error, the launcher reads the log and shows the cause and what to try.')}</li></ul>`
+  + h(L('Para reportar','To report'))
+  + `<p>${L('Placa e VRAM, processador, RAM, o fps em média, o que viu de errado na imagem e o <code>game.log</code> (botão Logs).','Card and VRAM, CPU, RAM, average fps, anything wrong on screen and <code>game.log</code> (the Logs button).')}</p>`
+  + h(L('Créditos','Credits'))
+  + `<p class="small">${L('Baseado no VIctory (Marvisak). Portes e ideias de','Based on VIctory (Marvisak). Ports and ideas from')}: fxceless, codec-d (cool_fox), Op-lite, Yaekai, Dolberthi, zm0kie, trustno1-coder, gleaf-6, eikkapine, V.V., Marvis, Deliu Alexandru-Darius, Senchsus, Kevin, ProjectLeonida (mandy), Skunk, SandBar, ReVIctory. ${L('Arquivos do AMD FidelityFX: licença MIT da AMD.','AMD FidelityFX files: AMD\'s MIT licence.')}</p>`
+  + `<p class="small">${L('Código-fonte desta build: github.com/FlaMeCr0Wn/opti-vicity. Sem vínculo com a desenvolvedora ou a distribuidora do jogo.','Source of this build: github.com/FlaMeCr0Wn/opti-vicity. Not affiliated with the game\'s developer or publisher.')}</p>`;
+}
+function dim(){ $('win').classList.toggle('dim', ['sheet', 'controls', 'about'].some(id => $(id).classList.contains('on'))); }
 // A click on the dimmed picture around a card closes it.
-for (const id of ['sheet', 'controls']) $(id).addEventListener('mousedown', e => { if (e.target === $(id)) id === 'sheet' ? closeSheet() : toggleControls(false); });
+for (const id of ['sheet', 'controls', 'about']) $(id).addEventListener('mousedown', e => { if (e.target === $(id)) id === 'sheet' ? closeSheet() : id === 'about' ? toggleAbout(false) : toggleControls(false); });
 function openSaves(){ $('saves').classList.add('on'); send('saves'); }
 function renderSaves(m){
   const busy = !S || S.busy !== 'idle';
@@ -815,7 +860,7 @@ document.querySelectorAll('select[data-set]').forEach(s => s.onchange = () => se
 addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     const open = ['alert', 'clean', 'fresh', 'warm', 'saves'].find(id => $(id).classList.contains('on'));
-    if (open) closeModal(open); else { closeSheet(); toggleControls(false); }
+    if (open) closeModal(open); else { closeSheet(); toggleControls(false); toggleAbout(false); }
   }
   if (e.key === 'F5' || (e.ctrlKey && 'rpf'.includes(e.key.toLowerCase()))) e.preventDefault();
 });
@@ -841,6 +886,7 @@ function onMessage(m){
   }
   else if (m.t === 'status') { const s = $('status'); s.className = 'status ' + (m.tone || 'muted'); s.textContent = m.text; stepFrom(m.text); renderFirst(); }
   else if (m.t === 'saves') renderSaves(m);
+  else if (m.t === 'video' && BGV && !BGV.getAttribute('src')) { BGV.src = m.src; BGV.play().catch(() => {}); }
   else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
   else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }
 }
@@ -909,6 +955,7 @@ function demo(cmd){
   if (/run/.test(location.hash)) setTimeout(play, 400);
   if (/settings/.test(location.hash)) openSheet(/sh/.test(location.hash) ? 'sh' : 'g');
   if (/controls/.test(location.hash)) toggleControls(true);
+  if (/about/.test(location.hash)) toggleAbout(true);
 }
 // The demo's first run, sped up: the phases and progress the launcher sends.
 function demoRun(){
@@ -936,6 +983,7 @@ if (BGV) {
   BGV.addEventListener('playing', () => BGV.classList.add('on'), {once: true});
   const keep = () => {
     const show = !document.hidden && !(S && S.busy === 'running');
+    if (!BGV.getAttribute('src')) return; // not fetched yet
     if (show && BGV.paused) BGV.play().catch(() => {});
     if (!show && !BGV.paused) BGV.pause();
   };

@@ -12,6 +12,10 @@ name = "opti-vicity"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
+# The engine, run from this exe (`opti-vicity.exe run …` and its other
+# commands), so one exe ships instead of the launcher and bin\victory.exe.
+victory = { path = "../victory" }
+anyhow.workspace = true
 webview2-com = "0.39.1"
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dxgi"] }
 windows-sys = { workspace = true, features = [

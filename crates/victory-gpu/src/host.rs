@@ -10532,7 +10532,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        // (Fox port A) Our scripts' caption: "Scarlett | <game> | F FPS | M ms
+        // (Fox port A) Our scripts' caption: "opti vicity | F FPS | M ms
         // | D draws" (fields split at '|'; run-auto/input-check/run-compare).
         let _ = ms;
         let text = crate::shell::caption_for(caption, fps, draws);
@@ -11530,7 +11530,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("VIctory"),
+            w!("opti vicity"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

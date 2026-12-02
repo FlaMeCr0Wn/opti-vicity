@@ -15,6 +15,27 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// `Cargo.lock` without the entries of the programs (the launcher, the
+/// engine's command line, xtask): what those depend on is not the
+/// translator, and a dependency they gained (the launcher carrying the
+/// engine) made everyone prepare again.
+fn without_apps(lock: &[u8]) -> Vec<u8> {
+    const APPS: [&str; 3] = ["opti-vicity", "victory", "xtask"];
+    let text = String::from_utf8_lossy(lock);
+    let mut out = String::with_capacity(text.len());
+    for (k, block) in text.split("\n[[package]]\n").enumerate() {
+        let app = APPS.iter().any(|a| block.starts_with(&format!("name = \"{a}\"\n")));
+        if app {
+            continue;
+        }
+        if k > 0 {
+            out.push_str("\n[[package]]\n");
+        }
+        out.push_str(block);
+    }
+    out.into_bytes()
+}
+
 fn main() {
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let crates = here.join("..");
@@ -35,7 +56,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         // Names and line endings as they are in every checkout.
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let bytes: Vec<u8> = std::fs::read(path).unwrap_or_default().into_iter().filter(|&b| b != 13).collect();
+        let mut bytes: Vec<u8> = std::fs::read(path).unwrap_or_default().into_iter().filter(|&b| b != 13).collect();
+        if name == "Cargo.lock" {
+            bytes = without_apps(&bytes);
+        }
         hash.update(name.as_bytes());
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(&bytes);

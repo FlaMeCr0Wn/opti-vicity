@@ -145,14 +145,14 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
 /// (Neptune saw 16 at once run the driver out of memory).
 const RAM_PER_JOB: u64 = 3 << 29;
 
-/// How many processes a full Prepare compiles in: every logical core but two
-/// (for the launcher and the system), as far as the free RAM goes, and two
-/// at least. It was half the cores, which left half the CPU idle (8
-/// processes, the CPU at 31-54% on 16 threads with 22 GB free).
-/// `VICTORY_WARM_JOBS` in `test-env.txt` sets it for a test.
+/// How many processes a full Prepare compiles in (and threads the shaders
+/// are translated in): half the logical cores, as far as the free RAM goes,
+/// and two at least. Every core but two (eb09b0c, CPU at ~90%) froze some
+/// PCs: idle priority does not hold back the driver's compiler threads, the
+/// memory or the disk. `VICTORY_WARM_JOBS` in `test-env.txt` sets it for a test.
 fn prepare_jobs(threads: usize, free_ram: u64) -> usize {
     let by_ram = usize::try_from(free_ram / RAM_PER_JOB).unwrap_or(usize::MAX);
-    threads.saturating_sub(2).min(by_ram).max(2)
+    (threads / 2).min(by_ram).max(2)
 }
 
 /// Shaders translated, then the pipelines the game was seen using compiled.
@@ -163,6 +163,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
     let log =
         std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
     let mut ok = true;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let rpf = plan.game.join("shaders.rpf");
     if rpf.is_file() {
         post(Event::Phase(
@@ -172,7 +173,9 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
             )
             .into(),
         ));
-        ok &= step(plan, &[rpf.as_os_str()], "shaders", &log, post)?;
+        // (As many threads as a Prepare's processes, not every core.)
+        let jobs = prepare_jobs(threads, u64::MAX).to_string();
+        ok &= step(plan, &[rpf.as_os_str(), "--jobs".as_ref(), jobs.as_ref()], "shaders", &log, post)?;
     }
     // Both halves of the book: the pipelines name their shaders by hash, and
     // without the shaders' file `warm` makes none and says nothing is wrong.
@@ -186,7 +189,6 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
         // never drawn yet are what made the 0.5-2 s waits on first visits.
         // The first run always (`crate::preload`).
         let full = first || grown || plan.force_prepare && !plan.run;
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let jobs = prepare_jobs(threads, crate::ram::sample().avail).to_string();
         let args: Vec<&std::ffi::OsStr> = if full {
             vec!["--jobs".as_ref(), jobs.as_ref()]
@@ -630,6 +632,11 @@ fn download(url: &str, part: &Path, (before, total): (u64, u64), post: &impl Fn(
     Ok(())
 }
 
+/// Fetches `url` into `part` with Windows' `curl.exe`, quietly (no bar).
+pub fn fetch_file(url: &str, part: &Path) -> Result<(), String> {
+    download(url, part, (0, 0), &|_| {})
+}
+
 /// AMD's FidelityFX SDK release whose signed DLLs are fetched: the ones
 /// opti-vicity is tested with. Its upscaler holds FSR 3.1 and FSR 4 (FSR 4
 /// only on Radeon RX 9000 cards; the others get FSR 3.1).
@@ -785,10 +792,11 @@ mod nvidia_tests {
     use super::*;
 
     #[test]
-    fn prepare_takes_all_cores_but_two_as_far_as_the_ram_goes() {
+    fn prepare_takes_half_the_cores_as_far_as_the_ram_goes() {
         const GB: u64 = 1 << 30;
-        // 16 threads, 22 GB free: 14.
-        assert_eq!(prepare_jobs(16, 22 * GB), 14);
+        // 16 threads, 22 GB free: 8.
+        assert_eq!(prepare_jobs(16, 22 * GB), 8);
+        assert_eq!(prepare_jobs(8, 22 * GB), 4);
         // 16 threads, 6 GB free: 4.
         assert_eq!(prepare_jobs(16, 6 * GB), 4);
         // Little of either: two all the same.

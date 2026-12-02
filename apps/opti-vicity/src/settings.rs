@@ -166,13 +166,16 @@ pub fn cache_dir() -> PathBuf {
     cache
 }
 
-/// The engine (`victory.exe`): in `bin\` beside the launcher, or beside it.
+/// The engine: this exe itself (it runs the engine when given an engine
+/// command; `main::engine_command`). `VICTORY_ENGINE` names another
+/// (a `victory.exe` under test).
 pub fn engine() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    [dir.join(r"bin\victory.exe"), dir.join("victory.exe")]
-        .into_iter()
-        .find(|p| p.is_file())
+    if let Some(other) = std::env::var_os("VICTORY_ENGINE").map(PathBuf::from)
+        && other.is_file()
+    {
+        return Some(other);
+    }
+    std::env::current_exe().ok()
 }
 
 /// A dump's folder from a dropped or picked path: the folder itself, or the

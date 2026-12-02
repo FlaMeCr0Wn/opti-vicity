@@ -155,7 +155,7 @@ unsafe extern "system" fn each_window(hwnd: HWND, data: LPARAM) -> i32 {
         let mut buf = [0u16; 512];
         let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
         let text = String::from_utf16_lossy(&buf[..len]);
-        if text.starts_with("Scarlett") {
+        if text.starts_with("opti vicity |") || text.starts_with("Scarlett") {
             search.title = text;
             return 0;
         }
@@ -163,7 +163,8 @@ unsafe extern "system" fn each_window(hwnd: HWND, data: LPARAM) -> i32 {
     }
 }
 
-/// The game window's caption: `Scarlett | <game> | F FPS | M ms | D draws`.
+/// The game window's caption: `opti vicity | F FPS | M ms | D draws` (older
+/// engines: `Scarlett | <game> | …`).
 fn game_title(pid: u32) -> String {
     let mut search = TitleSearch {
         pid,

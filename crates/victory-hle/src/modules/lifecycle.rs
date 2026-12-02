@@ -111,6 +111,7 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let name = our_name(parent, name);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -119,6 +120,20 @@ pub extern "system" fn CreateWindowExW(
     };
     hook(hwnd, parent);
     hwnd
+}
+
+/// Whether a title's top-level window is named ours instead of the title's
+/// ("Americas" until the first frame's caption; `VICTORY_CAPTION_GAME=1`
+/// keeps the title's, as the caption then names the game too).
+fn our_caption() -> bool {
+    static OURS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OURS.get_or_init(|| std::env::var_os("VICTORY_CAPTION_GAME").is_none_or(|v| v != "1"))
+}
+
+/// The name a title window is created with: ours for a top-level one with
+/// a name ([`our_caption`]), else the title's.
+fn our_name(parent: HWND, name: PCWSTR) -> PCWSTR {
+    if parent.is_null() && !name.is_null() && our_caption() { w!("opti vicity") } else { name }
 }
 
 /// See [`CreateWindowExW`].
@@ -137,6 +152,8 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    // A title window gets our name from the start (as `CreateWindowExW`).
+    let name = if parent.is_null() && !name.is_null() && our_caption() { windows_sys::core::s!("opti vicity") } else { name };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(

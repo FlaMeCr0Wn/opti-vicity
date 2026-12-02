@@ -1,6 +1,7 @@
 //! The launcher's resources: its icon (drawn here, so the repository holds no
 //! binary file), the manifest (common controls 6, so the controls look like
-//! Windows 10/11 ones, and DPI awareness) and the version block, compiled with
+//! Windows 10/11 ones; DPI awareness is set at run time, for the launcher
+//! only, not for the engine the exe also is) and the version block, compiled with
 //! the Windows SDK's `rc.exe`; and the build label (the commit).
 
 use std::path::{Path, PathBuf};
@@ -149,11 +150,6 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
-    </windowsSettings>
-  </application>
 </assembly>
 "#;
 

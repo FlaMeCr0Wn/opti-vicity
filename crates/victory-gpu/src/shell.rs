@@ -136,15 +136,18 @@ pub fn caption(name: &str, fps: f64, draws: f64) -> String {
     } else {
         format!(" | {name}")
     };
-    format!("Scarlett{game} | {fps:.1} FPS | {ms} ms | {draws:.0} draws")
+    format!("{PRODUCT}{game} | {fps:.1} FPS | {ms} ms | {draws:.0} draws")
 }
+
+/// The product's name, first in the window's caption.
+pub const PRODUCT: &str = "opti vicity";
 
 /// The game's name in a window's text: the text itself, but for a
 /// caption of ours (our own window's first text, or the caption a
 /// presenter made before, read again by a new one), whose game field it
 /// is (none: empty).
 pub fn game_in_caption(text: &str) -> &str {
-    let Some(rest) = text.strip_prefix("Scarlett") else {
+    let Some(rest) = text.strip_prefix(PRODUCT).or_else(|| text.strip_prefix("Scarlett")) else {
         return text;
     };
     rest.strip_prefix(" | ")
@@ -188,10 +191,16 @@ pub fn present_maybe<R>(do_not_wait: u32, present: impl FnOnce(u32) -> R) -> Opt
 }
 
 /// The caption text for the window, from what the window said when first
-/// read (`first`, the title's caption): `Scarlett | <game> | F FPS | M ms |
-/// D draws`, the game's name from the manifest, else from `first`. The
-/// form our scripts parse (fields split at `|`).
+/// read (`first`, the title's caption): `opti vicity | F FPS | M ms |
+/// D draws` (with `VICTORY_CAPTION_GAME=1` the game's name after ours, from
+/// the manifest, else from `first`). The form our scripts parse (fields
+/// split at `|`).
 pub fn caption_for(first: &[u16], fps: f64, draws: f64) -> String {
+    // Our own name only (`VICTORY_CAPTION_GAME=1`: the game's too, as before).
+    static GAME: OnceLock<bool> = OnceLock::new();
+    if !*GAME.get_or_init(|| std::env::var_os("VICTORY_CAPTION_GAME").is_some_and(|v| v == "1")) {
+        return caption("", fps, draws);
+    }
     let name = match display_name() {
         Some(name) => name.to_owned(),
         None => game_in_caption(&String::from_utf16_lossy(first)).to_owned(),
@@ -229,18 +238,33 @@ fn icons_on() -> bool {
 /// it ([`window_destroyed`]): a window does not own the icons it is given.
 static ICONS: Mutex<Vec<(usize, [usize; 2])>> = Mutex::new(Vec::new());
 
-/// Gives `hwnd` the game's logos as its small and big icons, on a thread
-/// of its own: decoding them takes a few milliseconds and is nothing the
-/// window or presenting waits for. Whatever fails, the window keeps the
-/// icon it has and one line says why.
+/// Gives `hwnd` a dark title bar (our white mark shows on it;
+/// `VICTORY_DARK_CAPTION=0`: the system's) and its icons (the exe's, else
+/// the game's logos), on a thread of its own: decoding takes a few
+/// milliseconds and the frame's repaint waits for the window's thread,
+/// neither of which the window or presenting waits for. Whatever fails, the
+/// window keeps the icon it has and one line says why.
 pub fn set_icons(hwnd: HWND) {
-    if !icons_on() {
-        return;
-    }
     let hwnd = hwnd.0 as usize;
     let _ = std::thread::Builder::new()
         .name("victory-icons".into())
         .spawn(move || {
+            if std::env::var_os("VICTORY_DARK_CAPTION").is_none_or(|v| v != "0") {
+                use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+                let dark: i32 = 1;
+                // SAFETY: a window handle (a stale one fails) and a BOOL of its size.
+                unsafe {
+                    DwmSetWindowAttribute(
+                        hwnd as _,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                        (&raw const dark).cast(),
+                        size_of::<i32>() as u32,
+                    )
+                };
+            }
+            if !icons_on() {
+                return;
+            }
             if let Err(why) = make_icons(hwnd) {
                 tracing::info!("the window keeps its icon: {why}");
             }
@@ -249,6 +273,16 @@ pub fn set_icons(hwnd: HWND) {
 
 /// [`set_icons`]' work, on its thread.
 fn make_icons(hwnd: usize) -> Result<(), String> {
+    // SAFETY: plain queries.
+    let sizes = unsafe { [GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CXICON)] };
+    // The exe's own icon first (opti-vicity's mark, when the engine runs from
+    // the launcher's exe); the game's logos only for an exe without one.
+    // SAFETY: plain loads from this module's resources.
+    let own = sizes.map(|size| unsafe { own_icon(size) });
+    if own.iter().all(|&i| i != 0) {
+        ICONS.lock().unwrap_or_else(|e| e.into_inner()).push((hwnd, own));
+        return post_icons(hwnd, own).map(|()| tracing::info!("the window's icons are opti vicity's"));
+    }
     let dir = TITLE_DIR.get().ok_or("the title's folder is not known")?;
     let text = manifest().ok_or("the title has no MicrosoftGame.config")?;
     let paths = logos(dir, |name| shell_visual(text, name));
@@ -257,8 +291,6 @@ fn make_icons(hwnd: usize) -> Result<(), String> {
                     Square150x150Logo, Square480x480Logo)"
             .into());
     }
-    // SAFETY: plain queries.
-    let sizes = unsafe { [GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CXICON)] };
     // This thread is ours and does nothing else with COM: initialised here
     // for the decoding, and uninitialised only if this initialised it
     // (`S_FALSE`, already initialised the same way, counts too).
@@ -290,6 +322,36 @@ fn make_icons(hwnd: usize) -> Result<(), String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((hwnd, icons));
+    post_icons(hwnd, icons)?;
+    tracing::info!(
+        small = sizes[0],
+        big = sizes[1],
+        "the window's icons are the game's logos{}",
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(" (not: {})", failed.join("; "))
+        }
+    );
+    Ok(())
+}
+
+/// The exe's icon resource 1 at `size` pixels (0: none, as in `victory.exe`).
+///
+/// # Safety
+/// A plain load from this process's module.
+unsafe fn own_icon(size: i32) -> usize {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+    let Ok(module) = (unsafe { GetModuleHandleW(None) }) else { return 0 };
+    // (Resource 1, as MAKEINTRESOURCE: the id in the pointer.)
+    let id = windows::core::PCWSTR(1 as *const u16);
+    unsafe { LoadImageW(Some(module.into()), id, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) }
+        .map_or(0, |h| h.0 as usize)
+}
+
+/// Hands `icons` (small, big; 0: that one not) to the window.
+fn post_icons(hwnd: usize, icons: [usize; 2]) -> Result<(), String> {
     // Posted, not sent: the window's thread is the title's, which may not
     // pump for a while. (A handle, no pointer, travels in the message.)
     for (k, which) in [ICON_SMALL, ICON_BIG].into_iter().enumerate() {
@@ -310,16 +372,6 @@ fn make_icons(hwnd: usize) -> Result<(), String> {
             return Err("the window is gone".into());
         }
     }
-    tracing::info!(
-        small = sizes[0],
-        big = sizes[1],
-        "the window's icons are the game's logos{}",
-        if failed.is_empty() {
-            String::new()
-        } else {
-            format!(" (not: {})", failed.join("; "))
-        }
-    );
     Ok(())
 }
 
@@ -445,21 +497,21 @@ mod tests {
     fn the_caption_says_frame_rate_and_time_per_frame() {
         assert_eq!(
             caption("Grand Theft Auto VI", 8.9, 4225.4),
-            "Scarlett | Grand Theft Auto VI | 8.9 FPS | 112.4 ms | 4225 draws"
+            "opti vicity | Grand Theft Auto VI | 8.9 FPS | 112.4 ms | 4225 draws"
         );
         assert_eq!(
             caption("Americas", 25.0, 10.0),
-            "Scarlett | Americas | 25.0 FPS | 40.0 ms | 10 draws"
+            "opti vicity | Americas | 25.0 FPS | 40.0 ms | 10 draws"
         );
         // No frame presented in the interval.
         assert_eq!(
             caption("Americas", 0.0, 0.0),
-            "Scarlett | Americas | 0.0 FPS | – ms | 0 draws"
+            "opti vicity | Americas | 0.0 FPS | – ms | 0 draws"
         );
         // No name: the field is left out.
         assert_eq!(
             caption("", 30.0, 1.0),
-            "Scarlett | 30.0 FPS | 33.3 ms | 1 draws"
+            "opti vicity | 30.0 FPS | 33.3 ms | 1 draws"
         );
         // The name in a window's text, also in a caption of ours.
         assert_eq!(game_in_caption("Americas"), "Americas");

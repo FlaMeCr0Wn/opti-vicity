@@ -31,10 +31,38 @@ mod work;
 
 #[cfg(windows)]
 fn main() {
+    // The engine lives in this exe: run with an engine command (as the
+    // launcher starts it, and as the engine starts itself again) it is the
+    // engine, the same as `victory.exe` with those arguments.
+    if engine_command(std::env::args_os().nth(1).as_deref()) {
+        std::process::exit(match victory::main() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("Error: {e:?}");
+                1
+            }
+        });
+    }
+    // The launcher's window is DPI-aware; the engine's (above) is not, as
+    // `victory.exe` never was (its window's size and the title's input are
+    // in unscaled pixels). So it is set here, not in the manifest.
+    // SAFETY: a plain call, before any window.
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        );
+    }
     // The page launcher (WebView2); the plain window where WebView2 is missing.
     if !web::main() {
         ui::main();
     }
+}
+
+/// Whether the first argument is one of the engine's (anything but none
+/// and the launcher's own `--play` / `--game`).
+#[cfg(windows)]
+fn engine_command(first: Option<&std::ffi::OsStr>) -> bool {
+    first.is_some_and(|a| a != "--play" && a != "--game")
 }
 
 #[cfg(windows)]

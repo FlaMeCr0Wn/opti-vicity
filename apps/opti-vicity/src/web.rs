@@ -364,10 +364,17 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
             &mut token,
         )?;
         // The background video is served from its folder, under a host name of
-        // its own (it is too large for the page itself; `background_video`).
-        if let Some((dir, _)) = background_video()
-            && let Ok(view3) = view.cast::<ICoreWebView2_3>()
-        {
+        // its own (it is too large for the page itself; `background_video`);
+        // without one, from where `fetch_video` puts it.
+        let dir = background_video().map_or_else(
+            || {
+                let dir = settings::local_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                dir
+            },
+            |(dir, _)| dir,
+        );
+        if let Ok(view3) = view.cast::<ICoreWebView2_3>() {
             let _ = view3.SetVirtualHostNameToFolderMapping(
                 &HSTRING::from(ASSET_HOST),
                 &HSTRING::from(dir.as_os_str()),
@@ -381,7 +388,7 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
         // the picture is not put in, and without one it goes in only if it
         // fits beside the title picture.)
         let (title, video) = (title(), video_tag());
-        // Under the video fetched from GitHub the picture stays, for when it cannot be.
+        // Until the video is fetched (or if it cannot be) the picture shows.
         let picture = if background_video().is_none() { background() } else { String::new() };
         let picture = if PAGE.len() + title.len() + picture.len() < 950_000 { picture } else { String::new() };
         let page = PAGE.replace("{{BG}}", &picture).replace("{{TITLE}}", &title).replace("{{VIDEO}}", &video);
@@ -390,10 +397,37 @@ fn make_view(hwnd: HWND) -> webview2_com::Result<()> {
     Ok(())
 }
 
-/// The background video when the person has none of their own: on the
-/// project's "arte" release on GitHub (by chzin the creator), so it no longer
-/// ships beside the exe. Without a connection the page keeps its plain background.
-const VIDEO_URL: &str = "https://github.com/FlaMeCr0Wn/opti-vicity/releases/download/arte/background-video.mp4";
+/// The background video (by chzin the creator) when the person has none of
+/// their own: fetched once from the project's Google Drive into
+/// %LOCALAPPDATA%\opti-vicity ([`fetch_video`]) and played from there, so it
+/// does not ship beside the exe. Until then, or without a connection, the
+/// page keeps its plain background.
+const VIDEO_URL: &str = "https://drive.usercontent.google.com/download?id=1Vyg1fQgq7Xtfugc55kwbkazRLZQM-DNN&export=download&confirm=t";
+const VIDEO_NAME: &str = "background-video.mp4";
+
+/// Fetches the background video into %LOCALAPPDATA%\opti-vicity once, if
+/// there is none, and then has the page play it. Once per launcher start;
+/// a fetch that fails is tried again at the next start.
+fn fetch_video() {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if background_video().is_some() || ONCE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let dir = settings::local_dir();
+        let part = dir.join("background-video.mp4.part");
+        if work::fetch_file(VIDEO_URL, &part).is_err() {
+            return;
+        }
+        // An MP4 ("ftyp" at byte 4) of some size, not a page the host sent instead.
+        let mp4 = std::fs::read(&part).ok().is_some_and(|b| b.len() > 1 << 20 && b.get(4..8) == Some(b"ftyp"));
+        if !mp4 || std::fs::rename(&part, dir.join(VIDEO_NAME)).is_err() {
+            let _ = std::fs::remove_file(&part);
+            return;
+        }
+        post_page("videoready".to_owned());
+    });
+}
 
 /// The picture in the middle of the page: the person's own title picture
 /// (`title.png`/`.webp`/`.jpg` beside the launcher or in
@@ -434,11 +468,11 @@ fn background_video() -> Option<(PathBuf, String)> {
     })
 }
 
-/// The video element: the person's own [`background_video`], else the CDN's
-/// ([`VIDEO_URL`]).
+/// The video element: the [`background_video`] there is, else none yet
+/// ([`fetch_video`] gives it its source when it has fetched one).
 fn video_tag() -> String {
-    let src = background_video().map_or_else(|| VIDEO_URL.to_owned(), |(_, name)| format!("https://{ASSET_HOST}/{name}"));
-    format!(r#"<video class="bgv" id="bgv" src="{src}" autoplay muted loop playsinline disablepictureinpicture></video>"#)
+    let src = background_video().map_or_else(String::new, |(_, name)| format!(r#" src="https://{ASSET_HOST}/{name}""#));
+    format!(r#"<video class="bgv" id="bgv"{src} autoplay muted loop playsinline disablepictureinpicture></video>"#)
 }
 
 /// The picture behind the page, as a CSS layer ("url(...) ... ,"), or nothing.
@@ -915,7 +949,9 @@ fn on_page(text: &str) {
             send_state();
             count();
             watch_ram();
+            fetch_video();
         }
+        "videoready" => send(&format!(r#"{{"t":"video","src":"https://{ASSET_HOST}/{VIDEO_NAME}"}}"#)),
         "play" if idle => go(true, false),
         "prepare" if idle => go(false, true),
         "stop" => {
