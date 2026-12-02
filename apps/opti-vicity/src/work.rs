@@ -145,8 +145,7 @@ fn engine_command(engine: &Path, game: &Path, cfg: &Config, cache: &Path) -> Com
 /// (Neptune saw 16 at once run the driver out of memory).
 const RAM_PER_JOB: u64 = 3 << 29;
 
-/// How many processes a full Prepare compiles in (and threads the shaders
-/// are translated in): half the logical cores, as far as the free RAM goes,
+/// How many processes a full Prepare compiles in: half the logical cores, as far as the free RAM goes,
 /// and two at least. Every core but two (eb09b0c, CPU at ~90%) froze some
 /// PCs: idle priority does not hold back the driver's compiler threads, the
 /// memory or the disk. `VICTORY_WARM_JOBS` in `test-env.txt` sets it for a test.
@@ -173,8 +172,10 @@ fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Eve
             )
             .into(),
         ));
-        // (As many threads as a Prepare's processes, not every core.)
-        let jobs = prepare_jobs(threads, u64::MAX).to_string();
+        // Three quarters of the cores: the translator is our own work, below
+        // normal priority, with no driver compiler or large memory behind it
+        // (half, in background mode, took far longer).
+        let jobs = (threads * 3 / 4).max(2).to_string();
         ok &= step(plan, &[rpf.as_os_str(), "--jobs".as_ref(), jobs.as_ref()], "shaders", &log, post)?;
     }
     // Both halves of the book: the pipelines name their shaders by hash, and

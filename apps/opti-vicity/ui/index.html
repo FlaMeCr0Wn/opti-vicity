@@ -299,6 +299,8 @@
   .about ol,.about ul{margin:0 0 6px 18px;padding:0} .about li{margin:2px 0}
   .about b{color:#fff;font-weight:500} .about code{font:12px Consolas,ui-monospace,monospace;color:#ffc2dd}
   .about .small{font-size:11.5px;color:var(--ink3)}
+  .about .lic{margin-top:10px} .about .lic summary{cursor:pointer;font-size:12px;color:var(--pink)}
+  .about .lic pre{white-space:pre-wrap;font:11px/1.45 Consolas,ui-monospace,monospace;color:var(--ink3);background:var(--card2);border-radius:12px;padding:12px 14px;margin:8px 0 0}
   @media (max-width:980px){.keys{grid-template-columns:1fr}}
 
   /* Dialogs: the same card, smaller. */
@@ -807,7 +809,7 @@ function aboutHtml(){
   return `<p class="lead">opti-vicity${build ? ' · build ' + build : ''} · GPL-3.0-or-later · ${L('design e vídeo de fundo: chzin the creator','design and background video: chzin the creator')}</p>`
   + `<p>${L('<b>Nada do jogo vem aqui.</b> Você precisa do seu próprio dump: a pasta com <code>game_scarlett_master.exe</code>.','<b>No game files come with this.</b> You need your own dump: the folder with <code>game_scarlett_master.exe</code>.')}</p>`
   + h(L('Como jogar','How to play'))
-  + `<ol><li>${L('Antes de extrair: clique direito no zip › Propriedades › Desbloquear. Deixe <code>opti-vicity.exe</code> e a pasta <code>bin</code> juntos.','Before extracting: right-click the zip › Properties › Unblock. Keep <code>opti-vicity.exe</code> and the <code>bin</code> folder together.')}</li>`
+  + `<ol><li>${L('Coloque o <code>opti-vicity.exe</code> numa pasta própria (ele guarda ali os arquivos do FSR e do DLSS que baixar). Se o Windows avisar: Mais informações › Executar assim mesmo.','Put <code>opti-vicity.exe</code> in a folder of its own (the FSR and DLSS files it fetches go there). If Windows warns: More info › Run anyway.')}</li>`
   + `<li>${L('Escolha a pasta do jogo (ou arraste-a para a janela).','Pick the game folder (or drop it on the window).')}</li>`
   + `<li>${L('Na engrenagem: placa, upscaler, geração de quadros e mouse. Clique em Jogar.','In the gear: card, upscaler, frame generation and mouse. Press Play.')}</li>`
   + `<li>${L('Na primeira vez os shaders são traduzidos e depois todos são preparados uma vez (20–60 min, ~3 GB). Se parar no meio, continua de onde parou.','The first time the shaders are translated, then all of them are prepared once (20–60 min, ~3 GB). If stopped, it carries on where it left off.')}</li></ol>`
@@ -826,7 +828,8 @@ function aboutHtml(){
   + `<p>${L('Placa e VRAM, processador, RAM, o fps em média, o que viu de errado na imagem e o <code>game.log</code> (botão Logs).','Card and VRAM, CPU, RAM, average fps, anything wrong on screen and <code>game.log</code> (the Logs button).')}</p>`
   + h(L('Créditos','Credits'))
   + `<p class="small">${L('Baseado no VIctory (Marvisak). Portes e ideias de','Based on VIctory (Marvisak). Ports and ideas from')}: fxceless, codec-d (cool_fox), Op-lite, Yaekai, Dolberthi, zm0kie, trustno1-coder, gleaf-6, eikkapine, V.V., Marvis, Deliu Alexandru-Darius, Senchsus, Kevin, ProjectLeonida (mandy), Skunk, SandBar, ReVIctory. ${L('Arquivos do AMD FidelityFX: licença MIT da AMD.','AMD FidelityFX files: AMD\'s MIT licence.')}</p>`
-  + `<p class="small">${L('Código-fonte desta build: github.com/FlaMeCr0Wn/opti-vicity. Sem vínculo com a desenvolvedora ou a distribuidora do jogo.','Source of this build: github.com/FlaMeCr0Wn/opti-vicity. Not affiliated with the game\'s developer or publisher.')}</p>`;
+  + `<p class="small">${L('Código-fonte desta build: github.com/FlaMeCr0Wn/opti-vicity. Sem vínculo com a desenvolvedora ou a distribuidora do jogo.','Source of this build: github.com/FlaMeCr0Wn/opti-vicity. Not affiliated with the game\'s developer or publisher.')}</p>`
+  + `<details class="lic" ontoggle="if (this.open && !$('licText').textContent) send('license')"><summary>${L('Licença (GNU GPL v3 ou posterior)','Licence (GNU GPL v3 or later)')}</summary><pre id="licText"></pre></details>`;
 }
 function dim(){ $('win').classList.toggle('dim', ['sheet', 'controls', 'about'].some(id => $(id).classList.contains('on'))); }
 // A click on the dimmed picture around a card closes it.
@@ -886,6 +889,7 @@ function onMessage(m){
   }
   else if (m.t === 'status') { const s = $('status'); s.className = 'status ' + (m.tone || 'muted'); s.textContent = m.text; stepFrom(m.text); renderFirst(); }
   else if (m.t === 'saves') renderSaves(m);
+  else if (m.t === 'license') { const p = $('licText'); if (p) p.textContent = m.text; }
   else if (m.t === 'video' && BGV && !BGV.getAttribute('src')) { BGV.src = m.src; BGV.play().catch(() => {}); }
   else if (m.t === 'cacheinfo') { CI = m; renderClean(); }
   else if (m.t === 'alert') { $('alertT').textContent = m.title; $('alertP').textContent = m.text; $('alert').classList.add('on'); }

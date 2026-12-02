@@ -951,6 +951,8 @@ fn on_page(text: &str) {
             watch_ram();
             fetch_video();
         }
+        // The licence travels inside the exe (no LICENSE file ships beside it).
+        "license" => send(&format!(r#"{{"t":"license","text":{}}}"#, esc(include_str!("../../../LICENSE")))),
         "videoready" => send(&format!(r#"{{"t":"video","src":"https://{ASSET_HOST}/{VIDEO_NAME}"}}"#)),
         "play" if idle => go(true, false),
         "prepare" if idle => go(false, true),

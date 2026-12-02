@@ -257,14 +257,14 @@ pub fn main() -> Result<()> {
     }
 }
 
-/// The preparing commands (translating the shaders, making pipelines ahead)
-/// run in Windows' background mode: the lowest CPU priority and also low
-/// disk and memory priority, so that a PC busy preparing still answers the
-/// person at it. `VICTORY_BACKGROUND=0`: as before (only the priority the
-/// launcher starts them with).
+/// `VICTORY_BACKGROUND=1`: the preparing commands (translating the shaders,
+/// making pipelines ahead) run in Windows' background mode, the lowest CPU,
+/// disk and memory priority. Off by default: its very low disk priority
+/// made translating the shaders far slower; the priority the launcher
+/// starts them with and fewer processes keep the PC answering.
 fn background() {
     #[cfg(windows)]
-    if std::env::var_os("VICTORY_BACKGROUND").is_none_or(|v| v != "0") {
+    if std::env::var_os("VICTORY_BACKGROUND").is_some_and(|v| v == "1") {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_MODE_BACKGROUND_BEGIN, SetPriorityClass};
         // SAFETY: this process's own priority.
         unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN) };
