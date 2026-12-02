@@ -79,7 +79,11 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         // the world is loaded once behind a black screen first ([`prime`]), so
         // that the list of what it draws with is written again and the book
         // has whatever it lacked, and the game starts already prepared.
-        if first && plan.run {
+        // The player chose to play unprepared (`skip_prepare`): no black-screen
+        // load and no pipelines made ahead; the shaders are still translated, and
+        // nothing is marked done, so turning it off prepares as before.
+        let skip = plan.cfg.skip_prepare && plan.run && !plan.force_prepare;
+        if first && plan.run && !skip {
             let ended = prime(&plan, &post);
             if STOPPED.load(Ordering::Relaxed) {
                 post(Event::Failed(STOPPED_TEXT.into()));
@@ -97,7 +101,7 @@ pub fn start(plan: Plan, post: impl Fn(Event) + Send + 'static) {
         // it made, `warm-done.txt`), so they do not stall it either.
         let grown = !first && !crate::preload::book_prepared(&plan.cache);
         if first || grown || plan.force_prepare || !settings::prepared(&plan.engine, &plan.cache) {
-            match prepare(&plan, first, grown, &post) {
+            match prepare(&plan, first, grown, skip, &post) {
                 Ok(none) => recorded_none = none,
                 Err(why) => {
                     post(Event::Failed(why));
@@ -153,7 +157,7 @@ fn prepare_jobs(threads: usize, free_ram: u64) -> usize {
 
 /// Shaders translated, then the pipelines the game was seen using compiled.
 /// Ok(true): there were no pipelines written down yet (a first session).
-fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Result<bool, String> {
+fn prepare(plan: &Plan, first: bool, grown: bool, skip: bool, post: &impl Fn(Event)) -> Result<bool, String> {
     let _ = std::fs::create_dir_all(&plan.cache);
     let log_path = settings::logs_dir().join("prepare.log");
     let log =
@@ -174,7 +178,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Resu
     // without the shaders' file `warm` makes none and says nothing is wrong.
     let book = plan.cache.join("pipelines");
     let recorded_none = !(book.join("known-pipelines.bin").is_file() && book.join("known-shaders.bin").is_file());
-    if !recorded_none {
+    if !recorded_none && !skip {
         // Play: only the pipelines earlier runs drew with (a minute or two).
         // The Prepare button: every pipeline the game was seen creating, as
         // Neptune's "Warm shaders" does (~84k, 20-60 min once, into the
@@ -224,7 +228,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Resu
     }
     // Written only when everything is there: after a first session (nothing
     // written down yet) the next start makes its pipelines ahead.
-    if ok && !recorded_none {
+    if ok && !recorded_none && !skip {
         let _ = std::fs::write(
             settings::stamp_file(&plan.cache),
             settings::engine_stamp(&plan.engine),
@@ -236,7 +240,7 @@ fn prepare(plan: &Plan, first: bool, grown: bool, post: &impl Fn(Event)) -> Resu
             crate::preload::mark_book(&plan.cache);
         }
     }
-    Ok(recorded_none)
+    Ok(recorded_none && !skip)
 }
 
 /// One engine command with its progress lines read; the rest goes to the log.

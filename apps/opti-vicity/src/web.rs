@@ -587,7 +587,7 @@ fn send_state() {
         format!(
             concat!(
                 r#"{{"t":"state","lang":"{}","build":{},"busy":"{}","runAfter":{},"engine":{},"game":{},"gameOk":{},"#,
-                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{}}},"#,
+                r#""cfg":{{"series_x":{},"overlay":{},"small_card":{},"mouse":{},"diagnostic":{},"upscaler":{},"render_scale":{},"framegen":{},"skip_prepare":{}}},"#,
                 r#""dlss":{},"fsr":{},"shaders":{},"counting":{},"firstSession":{},"firstRun":{},"preload":{},"noask":{},"nvidia":{},"dxcache":{},"#,
                 r#""pc":{{"gpu":{},"cpu":{},"vram":{},"ram":{},"threads":{}}}}}"#
             ),
@@ -606,6 +606,7 @@ fn send_state() {
             esc(upscaler),
             esc(&c.render_scale),
             esc(&framegen),
+            c.skip_prepare,
             settings::streamline_dir().is_some(),
             settings::fidelityfx_dir().is_some(),
             shaders,
@@ -1039,6 +1040,7 @@ fn on_page(text: &str) {
                     "upscaler" => c.upscaler = value.to_owned(),
                     "render_scale" => c.render_scale = value.to_owned(),
                     "framegen" => c.framegen = value.to_owned(),
+                    "skip_prepare" => c.skip_prepare = on,
                     _ => return,
                 }
                 c.save();

@@ -53,6 +53,10 @@ pub struct Config {
     /// took most of the hitches away) The title's GPU view kept unmapped until
     /// touched (`VICTORY_LAZY_GPU_VIEW=1`); `lazy_gpu_view=0` turns it off.
     pub lazy_gpu_view: bool,
+    /// Play without preparing the pipelines first (the ~83k the game was seen
+    /// creating, and the black-screen first load): each is compiled in play
+    /// the first time it is drawn with. The shaders are still translated.
+    pub skip_prepare: bool,
 }
 
 impl Default for Config {
@@ -69,6 +73,7 @@ impl Default for Config {
             render_scale: "quality".into(),
             framegen: "0".into(),
             lazy_gpu_view: true,
+            skip_prepare: false,
         }
     }
 }
@@ -97,6 +102,7 @@ impl Config {
                 "render_scale" if !value.is_empty() => cfg.render_scale = value.to_ascii_lowercase(),
                 "framegen" if !value.is_empty() => cfg.framegen = value.to_ascii_lowercase(),
                 "lazy_gpu_view" => cfg.lazy_gpu_view = on,
+                "skip_prepare" => cfg.skip_prepare = on,
                 _ => {}
             }
         }
@@ -110,7 +116,7 @@ impl Config {
             .map(|g| g.display().to_string())
             .unwrap_or_default();
         let text = format!(
-            "game={game}\nseries_x={}\noverlay={}\noverlay_style={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\n",
+            "game={game}\nseries_x={}\noverlay={}\noverlay_style={}\nsmall_card={}\nmouse={}\ndiagnostic={}\nupscaler={}\nrender_scale={}\nframegen={}\nlazy_gpu_view={}\nskip_prepare={}\n",
             u8::from(self.series_x),
             u8::from(self.overlay),
             self.overlay_style,
@@ -120,7 +126,8 @@ impl Config {
             self.upscaler,
             self.render_scale,
             self.framegen,
-            u8::from(self.lazy_gpu_view)
+            u8::from(self.lazy_gpu_view),
+            u8::from(self.skip_prepare)
         );
         let _ = std::fs::create_dir_all(local_dir());
         let _ = std::fs::write(config_file(), text);
@@ -426,6 +433,14 @@ pub fn environment(cfg: &Config, game: &Path, cache: &Path) -> Vec<(String, Stri
     if !pool_discard(total) {
         set.push(("VICTORY_TEXTURE_RAM_CAPS".into(), "0".into()));
     }
+    // AMD cards: the screen probes' ray activation left out, as before 3de2cbc and as the
+    // RX 7900 XTX fork (gleaf-6/VIctory-7900XTX-) runs without the structure builder. With
+    // it, three testers on Radeon RX 9060/9070 had the ground pitch black wherever it lies
+    // in shadow (29e7ba2, 2026-12-01); NVIDIA cards were fine. Set by the launcher, not the
+    // engine, so that the prepared pipelines' key stays the same.
+    if first_card_is_amd() {
+        set.push(("VICTORY_ACTIVATE_RAYS".into(), "0".into()));
+    }
     set.push((
         "VICTORY_TEXTURE_MIP_DROP".into(),
         if cfg.small_card { "1" } else { "0" }.into(),
@@ -624,6 +639,27 @@ fn upscaling(cfg: &Config) -> Vec<(String, String)> {
         put("VICTORY_FRAMEGEN_X", if dlss_fg { framegen.clone() } else { "0".into() });
     }
     set
+}
+
+/// Whether the first hardware graphics adapter, the one the engine runs on, is AMD's.
+fn first_card_is_amd() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+    // SAFETY: DXGI's adapter list, read only.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return false;
+        };
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            return desc.VendorId == 0x1002;
+        }
+    }
+    false
 }
 
 /// Whether the engine gives back the title's dead pool pages

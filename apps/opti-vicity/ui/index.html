@@ -436,6 +436,8 @@
           <button class="btn sm" onclick="send('seed')" data-en="Make the seed">Gerar semente</button></div>
         <div class="row"><div class="t"><b data-en="Warn before playing unprepared">Avisar antes de jogar sem preparar</b><span data-en="Asks whether to prepare first when many shaders are missing">Pergunta se quer preparar antes quando faltam muitos shaders</span></div>
           <button class="sw" id="askSw" onclick="send(S&&S.noask?'ask|1':'ask|0')" aria-label="Avisar"></button></div>
+        <div class="row"><div class="t"><b data-en="Skip preparing the pipelines">Pular a preparação dos pipelines</b><span data-en="Plays without preparing the ~83k pipelines first (nor the black-screen first load): the game starts sooner, and each one is compiled in play the first time it is needed, with stalls the first time in each area. The shaders are still translated. Off by default.">Joga sem preparar antes os ~83 mil pipelines (nem a carga de tela preta da primeira vez): o jogo abre mais rápido, e cada um é compilado durante o jogo quando for usado pela primeira vez, com travadas na primeira vez em cada área. Os shaders continuam sendo traduzidos. Desligado por padrão.</span></div>
+          <button class="sw" data-set="skip_prepare" aria-label="Pular preparação"></button></div>
         <div class="row"><div class="t"><b data-en="Clean test">Teste limpo</b><span id="cleanS" data-en="Deletes the translated shaders, the prepared pipelines and the graphics driver's cache for the engine, so everything is made from scratch, as the first time (the black-screen load included). The list of what the game creates stays, for Prepare. The save is not touched.">Apaga os shaders traduzidos, os pipelines preparados e o cache do driver de vídeo para o motor, para tudo ser feito do zero, como na primeira vez (com a carga de tela preta). A lista do que o jogo cria fica, para o Preparar. O save não é tocado.</span></div>
           <button class="btn sm danger" id="cleanBtn" onclick="openClean()" data-en="Clear…">Limpar…</button></div>
         <div class="note" id="nvNote" hidden></div>
@@ -688,8 +690,9 @@ function renderMeter(){
 
 function play(){
   const li = leftInfo();
-  if (S.firstRun) { FR = true; STEP = 0; renderFirst(); send('play'); return; }
-  if (li && li.left >= 1000 && !S.noask) {
+  const skip = !!(S.cfg && S.cfg.skip_prepare);
+  if (S.firstRun && !skip) { FR = true; STEP = 0; renderFirst(); send('play'); return; }
+  if (li && li.left >= 1000 && !S.noask && !skip) {
     $('warmTxt').textContent = `${L('Faltam','There are')} ${num(li.left)} ${L('de','of')} ${num(li.known)} ${L('shaders para preparar. Sem eles, cada área nova compila os seus na hora.','shaders left to prepare. Without them each new area compiles its own on the spot.')}`;
     $('warmPrepS').textContent = `~${minutes(li.left)} min ${L('uma vez · usa a CPU · se for interrompido, continua de onde parou','once · uses the CPU · if interrupted, it goes on where it stopped')}`;
     const nv = nvNote(); $('warmNv').hidden = !nv; $('warmNv').innerHTML = nv;
