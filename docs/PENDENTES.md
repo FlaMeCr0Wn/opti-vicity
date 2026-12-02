@@ -65,6 +65,7 @@ Regra de sempre: mude uma coisa por vez e meça no mesmo trajeto antes de dizer 
 | 4.6 | `VICTORY_AMBIENT_ONCE` | Outra parte da estimativa de luz do Skunk | Médio |
 | 4.7 | Presets por placa, saída 1440p, oclusão pelo host, vistas leves | Configuração automática para cada placa | Médio a grande |
 | 4.8 | A semente e o primeiro início do Skunk | Primeira vez sem a tela preta | **Decisão do usuário**: a regra atual proíbe distribuir a semente |
+| 4.9 | **Skunk de 01/12 (novo, só visto nos exes, sem código-fonte aqui)** | Lido como texto em 01/12, sem rodar. O código-fonte local é de 30/11: para portar, baixar a versão nova (com o OK do usuário). O que serve: **`WARM_BACKGROUND`** (pipelines conhecidos feitos durante o jogo, os mais usados primeiro, um processo de prioridade baixa por vez, só com fps/RAM/VRAM sobrando: `DELAY_S`, `MIN_FPS`, `MIN_RAM_MB`, `MAX_VRAM_PCT`; casa com a opção "Pular a preparação"); **`CLASS_B`** (blocos que só a placa escreve ficam nela); **`EXACT_WRITES`** (escritas de shader no menor limite conhecido, além do GPU_RO_SKIP); **`SUBMIT_SPLIT`** (thread própria de envio; pede `RELAY=2`, `RELAY_COPY=1`); `CARD_BATCH`, `LAND_FAST`, `LAZY_NARROW`/`LAZY_CHECK`, `RELEASE_BATCH`, `TABLE_BATCH`/`TABLE_SAME`, `REGION_EPOCH`, `ASK_NEGATIVE`, `ROOM_REAL` (sem espaço para texturas pela memória real da placa); aviso do `TdrLevel` do Windows. O `skunk(1).exe` do mesmo dia quase não muda o motor (menu, MFG Unlocker de terceiro: não trazer). O `skunk (12).exe` (22:58) tem o mesmo motor do de 20:15 e traz uma **aba de depuração no F1** (pausar, avançar 1 ou N quadros, câmera lenta, percorrer os desenhos do quadro com shaders e texturas, colorir ou desligar desenhos, trocar texturas e personagens, e um "salvar tudo para revisão" com lista de desenhos, texturas, VRAM, últimas 500 linhas do log e captura; precisa de `VICTORY_DEBUG_SERVER=1`), o menu F1 por abas (desempenho, texturas/VRAM, luz e efeitos, ray tracing) e presets para placas de 8 GB (RTX 4060/5060). A aba de depuração ajudaria muito a achar o chão preto da AMD com o testador. **Recebido em 01/12 (Downloads):** `skunk_gpu.zip` (o `victory-gpu` do Skunk de 01/12 23:15, só esse crate; tem `pipeline/background.rs`, o portão do `WARM_BACKGROUND`), `ring3-upload.zip` (5 experimentos com patch e notas: `uma-classb`, `launch-1`, `ring-1`, `ring2-rebar` — conclui que não dá —, `ring3-upload`; todos "the game was NOT run") e `uma-solid.patch` (`REFRESH_DEFER`, `WC_LOADS`, `REFRESH_GAP_KB`, desligados; não aplica direto: depende de módulos que não temos). Primeiro a portar: o `WARM_BACKGROUND`, com a opção de pular a preparação. Falta o resto do código da mesma versão (`apps/victory`, `victory-shader`, `victory-hle`) e um log do Skunk com as chaves ligadas | Grande; um de cada vez, medindo |
 
 ## 5. Outros forks (portar o que serve)
 
@@ -104,6 +105,17 @@ Regra de sempre: mude uma coisa por vez e meça no mesmo trajeto antes de dizer 
 - A correção do modo fino (thin) para o FSR 3.1 e o DLSS.
 - A chave do cache de shaders não tem a largura de onda da placa: trocar de placa pode servir a tradução errada.
 - Esperar os relatos de quem tem placa AMD (aqui não há uma para testar).
+- **Chão preto na AMD (RX 9060 XT e 9070):** a 713cbf8 desliga a ativação de raios na AMD e o
+  chão **continua preto** (log de 01/12 21:46 com `ACTIVATE_RAYS=0` aplicado): não era a causa. O
+  mesmo amigo jogou d793db2 e 6245fcd (27-29/11), antes do port do Skunk; falta saber se já via
+  o chão preto lá. Testes pedidos, um por vez no `test-env.txt` dele: (1) `TEXTURE_MINLOD=0` e
+  `TEXTURE_LANDED=0`; (2) `AMBIENT=0` e `AMBIENT_SPECULAR=0`; (3) o zip f19c05c. Se nada mudar,
+  comparar com os forks AMD (victory-amd, 7900XTX, Belobug). A chave da 713cbf8 fica (não piora).
+- **02/12:** um usuário AMD jogou a **d793db2 (27/11) sem o chão preto**. A causa está nos 70
+  commits até a 713cbf8. Teste enviado (`share\AMD-teste-chao-preto.txt`): todas as chaves novas
+  desligadas de uma vez (geometria, tradutor, texturas), depois metade por metade. Primeiro
+  suspeito: `MESH_ONE_DIM` (f3c09c7/3f3275f, o terreno). Se nada mudar: bisect com builds
+  intermediárias, só dos commits de motor e tradutor (~25, ~5 builds).
 
 ## 9. Launcher
 
