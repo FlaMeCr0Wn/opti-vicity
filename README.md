@@ -3,7 +3,7 @@
 Roda o seu próprio dump de Xbox Series do jogo no PC com Windows, num exe só.
 *Runs your own Xbox Series dump of the game on a Windows PC, from a single exe.*
 
-**[Baixe o `opti-vicity.exe` na release mais recente](https://github.com/FlaMeCr0Wn/opti-vicity/releases/latest)**,
+**[Baixe o `launcher` na release mais recente](https://github.com/FlaMeCr0Wn/opti-vicity/releases/latest)**,
 coloque numa pasta própria e abra. O launcher cuida do resto e explica cada passo; o botão **Leia-me** dentro dele
 tem o resumo.
 
