@@ -1,4 +1,4 @@
-# opti-vicity
+# Project-Opti
 
 Roda o seu próprio dump de Xbox Series do jogo no PC com Windows, num exe só.
 *Runs your own Xbox Series dump of the game on a Windows PC, from a single exe.*
